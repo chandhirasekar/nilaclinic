@@ -15,7 +15,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    if (!body.name || !body.price) {
+    if (!body.name || body.price === undefined || body.price === null || body.price === '') {
       return NextResponse.json({ success: false, message: 'Product name and price are required' }, { status: 400 });
     }
     const product = await clinicService.createProduct(body);

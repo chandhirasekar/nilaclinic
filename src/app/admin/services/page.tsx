@@ -515,11 +515,18 @@ export default function ServicesAndProductsMasterPage() {
               className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs flex flex-col justify-between hover:shadow-md transition-shadow relative group"
             >
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-sky-800 bg-sky-50 px-2.5 py-1 rounded-md">
-                    {prod.category}
-                  </span>
-                  <div className="flex items-center space-x-2">
+                <div className="flex items-center justify-between mb-2 gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-bold uppercase tracking-wider text-sky-800 bg-sky-50 px-2.5 py-1 rounded-md">
+                      {prod.category}
+                    </span>
+                    {prod.internalUse && (
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                        Internal Use
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center space-x-2 shrink-0">
                     {prod.sku && <span className="text-xs font-mono font-medium text-slate-500">{prod.sku}</span>}
                     <button
                       type="button"
@@ -537,12 +544,32 @@ export default function ServicesAndProductsMasterPage() {
                 </div>
 
                 <h3 className="font-bold text-slate-900 text-base">{prod.name}</h3>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 font-medium mt-1.5">
+                  {prod.volume ? (
+                    <span>
+                      Pack: <strong className="text-slate-700">{prod.volume} {prod.unit || 'pcs'}</strong>
+                    </span>
+                  ) : null}
+                  {prod.costPrice !== undefined && prod.costPrice > 0 ? (
+                    <span>
+                      Cost: <strong className="text-slate-700">₹{prod.costPrice}</strong>
+                    </span>
+                  ) : null}
+                  {prod.stockQuantity !== undefined ? (
+                    <span>
+                      Stock:{' '}
+                      <strong className={prod.stockQuantity <= (prod.minLevel ?? 0) ? 'text-rose-600' : 'text-emerald-700'}>
+                        {Number(prod.stockQuantity.toFixed(2))}
+                      </strong>
+                    </span>
+                  ) : null}
+                </div>
               </div>
 
               <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
                 <div>
                   <span className="text-lg font-black text-slate-900">₹{prod.price}</span>
-                  <span className="text-xs font-medium text-slate-500 ml-1.5">+ {prod.gstPercent ?? 18}% GST</span>
+                  <span className="text-xs font-medium text-slate-500 ml-1.5">+ {prod.gstPercent ?? 0}% GST</span>
                 </div>
                 <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-md">
                   {prod.availableStores.includes('ALL') ? 'All Stores' : prod.availableStores.join(', ')}
@@ -1134,11 +1161,22 @@ export default function ServicesAndProductsMasterPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Price (₹) *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Cost Price (₹)</label>
                   <input
                     type="number"
+                    step="any"
+                    value={editingProduct.costPrice ?? 0}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, costPrice: Number(e.target.value) })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Selling Price (₹) *</label>
+                  <input
+                    type="number"
+                    step="any"
                     required
                     value={editingProduct.price}
                     onChange={(e) => setEditingProduct({ ...editingProduct, price: Number(e.target.value) })}
@@ -1149,12 +1187,54 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">GST %</label>
                   <input
                     type="number"
-                    value={editingProduct.gstPercent ?? 18}
+                    value={editingProduct.gstPercent ?? 0}
                     onChange={(e) => setEditingProduct({ ...editingProduct, gstPercent: Number(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
               </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Volume</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editingProduct.volume ?? 0}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, volume: Number(e.target.value) })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Unit</label>
+                  <input
+                    type="text"
+                    value={editingProduct.unit || 'pcs'}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Stock on Hand</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editingProduct.stockQuantity ?? 0}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, stockQuantity: Number(e.target.value) })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center space-x-2 p-2.5 bg-amber-50/70 border border-amber-200 rounded-xl cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingProduct.internalUse)}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, internalUse: e.target.checked })}
+                  className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500"
+                />
+                <span className="text-xs font-bold text-slate-800">Internal Use Only (Clinic Consumable)</span>
+              </label>
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Store Availability</label>

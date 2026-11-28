@@ -1682,7 +1682,7 @@ class ClinicService {
       if (db) {
         const docs = await (Product as any)
           .find({ isActive: true })
-          .select('name category sku price costPrice stockQuantity barcode availableStores isActive')
+          .select('name category sku volume unit costPrice price gstPercent stockQuantity minLevel internalUse hsnCode availableStores isActive')
           .sort({ category: 1, name: 1 })
           .lean();
         if (docs && docs.length > 0) {
@@ -1707,8 +1707,15 @@ class ClinicService {
       name: data.name || 'Product',
       category: data.category || 'Skincare',
       sku: data.sku || '',
-      price: data.price || 500,
-      gstPercent: data.gstPercent || 18,
+      volume: data.volume ?? 0,
+      unit: data.unit || 'pcs',
+      costPrice: data.costPrice ?? 0,
+      price: data.price ?? 500,
+      gstPercent: data.gstPercent ?? 18,
+      stockQuantity: data.stockQuantity ?? 0,
+      minLevel: data.minLevel ?? 0,
+      internalUse: Boolean(data.internalUse),
+      hsnCode: data.hsnCode || '',
       availableStores: data.availableStores || ['ALL'],
       isActive: true,
     };

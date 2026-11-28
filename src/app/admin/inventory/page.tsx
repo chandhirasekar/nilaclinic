@@ -111,26 +111,60 @@ export default function InventoryPage() {
               <tr>
                 <th className="px-6 py-3.5">Product Name</th>
                 <th className="px-6 py-3.5">Category</th>
+                <th className="px-6 py-3.5">Pack / Vol</th>
                 <th className="px-6 py-3.5">In Stock Qty</th>
-                <th className="px-6 py-3.5">Unit Price</th>
-                <th className="px-6 py-3.5">Supplier</th>
+                <th className="px-6 py-3.5">Cost / Selling</th>
+                <th className="px-6 py-3.5">Use Type</th>
                 <th className="px-6 py-3.5">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleItems.map((item) => {
-                const isLow = item.stockQty <= item.minThreshold;
+                const qty = Number(((item.stockQty ?? 0)).toFixed(2));
+                const minLvl = item.minThreshold ?? 0;
+                const isOut = qty <= 0;
+                const isLow = qty > 0 && qty <= minLvl;
                 return (
                   <tr key={item._id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="px-6 py-4 font-bold text-slate-900">{item.name}</td>
+                    <td className="px-6 py-4 font-bold text-slate-900">
+                      <div>{item.name}</div>
+                      {item.sku ? <span className="text-[11px] font-mono text-slate-400">{item.sku}</span> : null}
+                    </td>
                     <td className="px-6 py-4 font-medium text-slate-700">{item.category}</td>
-                    <td className="px-6 py-4 font-black text-slate-900">{item.stockQty} Units</td>
-                    <td className="px-6 py-4 font-semibold text-slate-900">₹{item.unitPrice}</td>
-                    <td className="px-6 py-4 text-slate-500">{item.supplier}</td>
+                    <td className="px-6 py-4 text-slate-600 font-medium">
+                      {item.volume ? `${item.volume} ${item.unit || 'pcs'}` : '—'}
+                    </td>
+                    <td className="px-6 py-4 font-black text-slate-900">
+                      {qty} {item.unit || 'Units'}
+                    </td>
                     <td className="px-6 py-4">
-                      {isLow ? (
+                      <div className="font-semibold text-slate-900">₹{item.unitPrice}</div>
+                      {item.costPrice !== undefined ? (
+                        <div className="text-[11px] text-slate-500">
+                          Cost: ₹{item.costPrice} {item.gstPercent ? `• GST ${item.gstPercent}%` : ''}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="px-6 py-4">
+                      {item.internalUse ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                          Internal Use
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                          Retail Sale
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-6 py-4">
+                      {isOut ? (
                         <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-100 text-red-800">
                           <AlertTriangle className="w-3 h-3 mr-1 text-red-600" />
+                          Out of Stock
+                        </span>
+                      ) : isLow ? (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
+                          <AlertTriangle className="w-3 h-3 mr-1 text-amber-600" />
                           Low Stock (Reorder)
                         </span>
                       ) : (

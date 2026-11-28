@@ -87,6 +87,7 @@ function QuickSalePOSContent() {
   // Modals for adding items
   const [showCatalogModal, setShowCatalogModal] = useState<'service' | 'product' | 'package' | null>(null);
   const [catalogSearchQuery, setCatalogSearchQuery] = useState('');
+  const [includeInternalProducts, setIncludeInternalProducts] = useState(false);
   const [showRedeemPackageModal, setShowRedeemPackageModal] = useState(false);
 
   // Discounts (FR-45: value OR percent, one at a time)
@@ -1369,6 +1370,18 @@ function QuickSalePOSContent() {
                 )}
               </div>
 
+              {showCatalogModal === 'product' && (
+                <label className="mt-2 inline-flex items-center space-x-2 text-xs text-slate-600 font-semibold cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeInternalProducts}
+                    onChange={(e) => setIncludeInternalProducts(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded text-sky-600 border-slate-300"
+                  />
+                  <span>Include internal-use clinic consumables</span>
+                </label>
+              )}
+
               <div className="space-y-2.5 mt-3 max-h-80 overflow-y-auto pr-1">
                 {showCatalogModal === 'service' &&
                   services
@@ -1399,10 +1412,11 @@ function QuickSalePOSContent() {
                   products
                     .filter(
                       (p) =>
-                        !catalogSearchQuery ||
-                        p.name.toLowerCase().includes(catalogSearchQuery.toLowerCase()) ||
-                        (p.sku || '').toLowerCase().includes(catalogSearchQuery.toLowerCase()) ||
-                        p.category.toLowerCase().includes(catalogSearchQuery.toLowerCase())
+                        (includeInternalProducts || !p.internalUse) &&
+                        (!catalogSearchQuery ||
+                          p.name.toLowerCase().includes(catalogSearchQuery.toLowerCase()) ||
+                          (p.sku || '').toLowerCase().includes(catalogSearchQuery.toLowerCase()) ||
+                          p.category.toLowerCase().includes(catalogSearchQuery.toLowerCase()))
                     )
                     .map((p) => (
                       <div
@@ -1415,7 +1429,12 @@ function QuickSalePOSContent() {
                       >
                         <div>
                           <h4 className="font-bold text-slate-900">{p.name}</h4>
-                          <span className="text-[10px] text-slate-400">{p.category} {p.sku ? `• ${p.sku}` : ''}</span>
+                          <span className="text-[10px] text-slate-400">
+                            {p.category}
+                            {p.volume ? ` • ${p.volume} ${p.unit || 'pcs'}` : ''}
+                            {p.sku ? ` • ${p.sku}` : ''}
+                            {p.stockQuantity !== undefined ? ` • Stock: ${Number(p.stockQuantity.toFixed(2))}` : ''}
+                          </span>
                         </div>
                         <span className="font-black text-slate-900 text-sm">₹{p.price}</span>
                       </div>

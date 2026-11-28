@@ -81,8 +81,15 @@ export interface IProduct {
   name: string;
   category: string;
   sku?: string;
+  volume?: number;
+  unit?: string;
+  costPrice?: number;
   price: number;
   gstPercent?: number;
+  stockQuantity?: number;
+  minLevel?: number;
+  internalUse?: boolean;
+  hsnCode?: string;
   availableStores: string[];
   isActive: boolean;
 }
@@ -285,12 +292,18 @@ export interface IInventory {
   name: string;
   category: string;
   sku?: string;
+  volume?: number;
+  unit?: string;
+  costPrice?: number;
+  gstPercent?: number;
   stock?: number;
   stockQty?: number;
   minStock?: number;
   minThreshold?: number;
   price?: number;
   unitPrice?: number;
+  internalUse?: boolean;
+  hsnCode?: string;
   supplier?: string;
   storeId?: string;
   status?: 'In Stock' | 'Low Stock' | 'Out of Stock' | string;
