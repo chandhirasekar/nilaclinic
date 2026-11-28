@@ -26,6 +26,23 @@ export interface PublicDoctor {
   bio?: string;
   focusAreas?: string[];
   assignedStoreCode?: string;
+  isFavorite?: boolean;
+  updatedAtMs?: number;
+}
+
+function getRecordTimestampMs(record: any): number {
+  if (!record) return 0;
+  const rawDate = record.updatedAt || record.createdAt;
+  if (rawDate) {
+    const ms = new Date(rawDate).getTime();
+    if (!Number.isNaN(ms)) return ms;
+  }
+  const idStr = String(record._id || '');
+  if (/^[a-fA-F0-9]{24}$/.test(idStr)) {
+    const secs = parseInt(idStr.slice(0, 8), 16);
+    if (!Number.isNaN(secs)) return secs * 1000;
+  }
+  return 0;
 }
 
 export interface PublicStats {
@@ -146,7 +163,7 @@ export async function getPublicClinicBranches(): Promise<PublicBranch[]> {
         hours = `${store.workingHours.open} - ${store.workingHours.close}`;
       }
 
-      // Find doctor assigned to this store
+      // Find doctor assigned to this store from active DB doctors only (CR-07)
       const assignedDoc = docUsers.find(
         (doc) =>
           doc.assignedStoreIds?.includes(code) ||
@@ -154,12 +171,7 @@ export async function getPublicClinicBranches(): Promise<PublicBranch[]> {
           doc.assignedStoreIds?.includes('ALL')
       );
 
-      // Default doctor mapping if not explicitly assigned
-      let doctorName = assignedDoc?.name || 'Dr. Anitha Ramachandran';
-      if (code.includes('MD')) doctorName = 'Dr. Rajesh Varma';
-      else if (code.includes('CH') || code.includes('PORUR')) doctorName = 'Dr. Priya Dharshini';
-      else if (code.includes('CB')) doctorName = 'Dr. R. Kavitha';
-      else if (code.includes('TR')) doctorName = 'Dr. S. Karthik';
+      const doctorName = assignedDoc?.name || 'Consulting Specialist';
 
       // Pick representative facility image
       let image = '/images/clinic/reception.jpg';
@@ -207,94 +219,91 @@ export async function getPublicDoctors(): Promise<PublicDoctor[]> {
     const docUsers = users.filter((u) => u.role === 'doctor' && u.isActive !== false && !inactiveDoctorNames.has((u.name || '').toLowerCase().trim()));
     const docStaff = staff.filter((s) => (s.designation === 'Doctor' || s.loginRole === 'Doctor') && s.isActive !== false && !inactiveDoctorNames.has((s.name || '').toLowerCase().trim()));
 
-    // Map all DB doctors
+    // Map ONLY active doctors present in DB (CR-07: deleted/inactive doctors never reappear from static profiles)
     const doctorsMap = new Map<string, PublicDoctor>();
 
-    // 1. First add core profiles that are NOT inactive
-    Object.values(CORE_DOCTOR_PROFILES).forEach((profile) => {
-      if (profile.name) {
-        const key = profile.name.toLowerCase().trim();
-        if (!inactiveDoctorNames.has(key)) {
-          doctorsMap.set(key, profile as PublicDoctor);
-        }
-      }
-    });
-
-    // 2. Enrich or insert from DB Users
+    // 1. Enrich and insert active DB Doctor Users (using CORE_DOCTOR_PROFILES only for editorial details)
     docUsers.forEach((docUser) => {
       const key = (docUser.name || '').toLowerCase().trim();
-      if (inactiveDoctorNames.has(key)) return;
-      const existing = doctorsMap.get(key);
+      if (!key || inactiveDoctorNames.has(key)) return;
 
-      // Resolve store location
-      const storeCode = docUser.primaryStoreId || docUser.assignedStoreIds?.[0] || 'NILA-TH';
+      const coreProfile = CORE_DOCTOR_PROFILES[key];
+      const storeCode = docUser.primaryStoreId || docUser.assignedStoreIds?.[0] || coreProfile?.assignedStoreCode || 'NILA-TH';
       const matchedBranch = branches.find((b) => b.code === storeCode);
-      const branchName = matchedBranch ? matchedBranch.name : 'Nila Clinic';
+      const branchName = matchedBranch ? matchedBranch.name : (coreProfile?.location || 'Nila Clinic');
 
-      if (existing) {
-        // Update live store location if assigned
-        existing.location = branchName;
-        existing.assignedStoreCode = storeCode;
-        if (docUser.image) {
-          existing.image = docUser.image;
-        }
-        if ((docUser as any).qualification) existing.qualification = (docUser as any).qualification;
-        if ((docUser as any).experience) existing.experience = (docUser as any).experience;
-        if ((docUser as any).regNo) existing.regNo = (docUser as any).regNo;
-        if ((docUser as any).focus) existing.focus = (docUser as any).focus;
-        if (docUser.specialization) existing.role = `${docUser.specialization} · Specialist`;
-        doctorsMap.set(key, existing);
-      } else {
-        // Brand new doctor added via Admin panel
-        const initials = docUser.name
-          .split(' ')
-          .map((n) => n[0])
-          .slice(0, 2)
-          .join('')
-          .toUpperCase() || 'DR';
+      const initials = docUser.name
+        .split(' ')
+        .map((n) => n[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase() || 'DR';
 
-        doctorsMap.set(key, {
-          name: docUser.name,
-          qualification: (docUser as any).qualification || 'MBBS, MD - Dermatology & Aesthetic Medicine',
-          regNo: (docUser as any).regNo || 'TNMC Reg #Registered',
-          experience: (docUser as any).experience || '8+ Years Clinical Experience',
-          role: docUser.specialization ? `${docUser.specialization} · Specialist` : 'Attending Dermatologist & Skin Specialist',
-          location: branchName,
-          focus: (docUser as any).focus || 'Clinical Skin Care, Acne & Laser Protocols',
-          initials,
-          image: docUser.image || '/images/doctors/dr-anitha.jpg',
-          bio: `${docUser.name} specializes in advanced dermatological care and trichology treatments across Nila Clinic centers.`,
-          focusAreas: ['Skin Evaluation', 'Laser Care', 'Hair Protocols'],
-          assignedStoreCode: storeCode,
-        });
-      }
+      doctorsMap.set(key, {
+        name: docUser.name,
+        qualification: (docUser as any).qualification || coreProfile?.qualification || 'MBBS, MD - Dermatology & Aesthetic Medicine',
+        regNo: (docUser as any).regNo || coreProfile?.regNo || 'TNMC Reg #Registered',
+        experience: (docUser as any).experience || coreProfile?.experience || '8+ Years Clinical Experience',
+        role: docUser.specialization ? `${docUser.specialization} · Specialist` : (coreProfile?.role || 'Attending Dermatologist & Skin Specialist'),
+        location: branchName,
+        focus: (docUser as any).focus || coreProfile?.focus || 'Clinical Skin Care, Acne & Laser Protocols',
+        initials: coreProfile?.initials || initials,
+        image: docUser.image || coreProfile?.image || '/images/doctors/dr-anitha.jpg',
+        bio: coreProfile?.bio || `${docUser.name} specializes in advanced dermatological care and trichology treatments across Nila Clinic centers.`,
+        focusAreas: coreProfile?.focusAreas || ['Skin Evaluation', 'Laser Care', 'Hair Protocols'],
+        assignedStoreCode: storeCode,
+        isFavorite: Boolean((docUser as any).isFavorite),
+        updatedAtMs: getRecordTimestampMs(docUser),
+      });
     });
 
-    // 3. Also enrich or insert from DB Staff
+    // 2. Also enrich or insert active DB Staff Doctors
     docStaff.forEach((st) => {
       const key = (st.name || '').toLowerCase().trim();
-      if (!doctorsMap.has(key) && !inactiveDoctorNames.has(key)) {
-        const storeCode = st.stores?.[0] || 'NILA-TH';
-        const matchedBranch = branches.find((b) => b.code === storeCode);
-        const branchName = matchedBranch ? matchedBranch.name : 'Nila Clinic';
-        doctorsMap.set(key, {
-          name: st.name,
-          qualification: 'MBBS, MD - Dermatology & Aesthetic Medicine',
-          regNo: 'TNMC Reg #Registered',
-          experience: '8+ Years Clinical Experience',
-          role: 'Attending Specialist & Doctor',
-          location: branchName,
-          focus: 'Clinical Skin Care, Acne & Laser Protocols',
-          initials: st.name.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase() || 'DR',
-          image: st.image || '/images/doctors/dr-anitha.jpg',
-          bio: `${st.name} specializes in advanced clinical treatments at Nila Clinic.`,
-          focusAreas: ['Skin Evaluation', 'Laser Care', 'Hair Protocols'],
-          assignedStoreCode: storeCode,
-        });
+      if (!key || inactiveDoctorNames.has(key)) return;
+      if (doctorsMap.has(key)) {
+        const existing = doctorsMap.get(key)!;
+        const staffTs = getRecordTimestampMs(st);
+        if (staffTs > (existing.updatedAtMs || 0)) {
+          existing.updatedAtMs = staffTs;
+        }
+        if (!existing.isFavorite && (st as any).isFavorite) {
+          existing.isFavorite = true;
+        }
+        return;
       }
+
+      const coreProfile = CORE_DOCTOR_PROFILES[key];
+      const storeCode = st.stores?.[0] || coreProfile?.assignedStoreCode || 'NILA-TH';
+      const matchedBranch = branches.find((b) => b.code === storeCode);
+      const branchName = matchedBranch ? matchedBranch.name : (coreProfile?.location || 'Nila Clinic');
+
+      doctorsMap.set(key, {
+        name: st.name,
+        qualification: coreProfile?.qualification || 'MBBS, MD - Dermatology & Aesthetic Medicine',
+        regNo: coreProfile?.regNo || 'TNMC Reg #Registered',
+        experience: coreProfile?.experience || '8+ Years Clinical Experience',
+        role: coreProfile?.role || 'Attending Specialist & Doctor',
+        location: branchName,
+        focus: coreProfile?.focus || 'Clinical Skin Care, Acne & Laser Protocols',
+        initials: coreProfile?.initials || st.name.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase() || 'DR',
+        image: st.image || coreProfile?.image || '/images/doctors/dr-anitha.jpg',
+        bio: coreProfile?.bio || `${st.name} specializes in advanced clinical treatments at Nila Clinic.`,
+        focusAreas: coreProfile?.focusAreas || ['Skin Evaluation', 'Laser Care', 'Hair Protocols'],
+        assignedStoreCode: storeCode,
+        isFavorite: Boolean((st as any).isFavorite),
+        updatedAtMs: getRecordTimestampMs(st),
+      });
     });
 
-    return Array.from(doctorsMap.values()).filter((d) => !inactiveDoctorNames.has(d.name.toLowerCase().trim()));
+    return Array.from(doctorsMap.values())
+      .filter((d) => !inactiveDoctorNames.has(d.name.toLowerCase().trim()))
+      .sort((a, b) => {
+        const favA = a.isFavorite ? 1 : 0;
+        const favB = b.isFavorite ? 1 : 0;
+        if (favA !== favB) return favB - favA;
+        return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+      });
   } catch (err) {
     console.warn('[getPublicDoctors] Failed to fetch live doctors, using core profiles:', err);
     return Object.values(CORE_DOCTOR_PROFILES) as PublicDoctor[];

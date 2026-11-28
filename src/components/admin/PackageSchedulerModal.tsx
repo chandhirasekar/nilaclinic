@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, Clock, Sparkles, X, CheckCircle2, User, Stethoscope } from 'lucide-react';
 import { ICustomerPackage, IStaff } from '@/types';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 interface IScheduledSessionItem {
   id: string;
@@ -295,19 +296,19 @@ export default function PackageSchedulerModal({
               >
                 Cancel
               </button>
-              <button
+              <ButtonLoader
                 type="button"
-                disabled={isSubmitting || sessions.filter((s) => s.enabled).length === 0}
+                isLoading={isSubmitting}
+                loadingText="Booking All Sessions..."
+                disabled={sessions.filter((s) => s.enabled).length === 0}
                 onClick={handleScheduleAll}
-                className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50 flex items-center space-x-2"
+                className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-md space-x-2 cursor-pointer"
               >
                 <Calendar className="w-4 h-4" />
                 <span>
-                  {isSubmitting
-                    ? 'Booking All Sessions...'
-                    : `📅 Set All Remaining (${sessions.filter((s) => s.enabled).length}) on Calendar`}
+                  {`📅 Set All Remaining (${sessions.filter((s) => s.enabled).length}) on Calendar`}
                 </span>
-              </button>
+              </ButtonLoader>
             </div>
           </>
         )}

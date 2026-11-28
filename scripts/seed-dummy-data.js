@@ -441,6 +441,7 @@ async function seed() {
     { name: 'UPI', type: 'non-cash', displayOrder: 3, isActive: true, isDummyData: true },
     { name: 'NEFT', type: 'non-cash', displayOrder: 4, isActive: true, isDummyData: true },
     { name: 'Bajaj Health EMI', type: 'non-cash', displayOrder: 5, isActive: true, isDummyData: true },
+    { name: 'EMI', type: 'non-cash', displayOrder: 6, isActive: true, isDummyData: true },
   ];
 
   // 7. PACKAGE MASTERS (5 Fixed & On-demand Packages)

@@ -12,6 +12,7 @@ const UserSchema: Schema = new Schema({
   phone: { type: String, default: '+91 98765 43210' },
   assignedStoreIds: { type: [String], default: [] },
   primaryStoreId: { type: String },
+  isFavorite: { type: Boolean, default: false },
   isActive: { type: Boolean, default: true },
   image: { type: String, default: '' },
   qualification: { type: String, default: '' },
@@ -22,6 +23,6 @@ const UserSchema: Schema = new Schema({
   salonName: { type: String, default: 'Nila Clinic - Skin & Hair Care' },
   branch: { type: String, default: 'Theni Branch' },
   createdAt: { type: Date, default: Date.now },
-});
+}, { timestamps: true });
 
 export default mongoose.models.User || mongoose.model<IUserDocument>('User', UserSchema);

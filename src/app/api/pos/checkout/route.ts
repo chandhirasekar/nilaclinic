@@ -48,13 +48,70 @@ export async function POST(req: Request) {
       }
     }
 
-    // FR-45: Staff discount cap validation
-    if (staffRole !== 'admin' && billDiscountType === 'percent' && billDiscountValue > settings.maxStaffDiscountPercent) {
-      return NextResponse.json({
-        success: false,
-        message: `Discount of ${billDiscountValue}% exceeds the maximum staff limit of ${settings.maxStaffDiscountPercent}%. Admin authorization required.`
-      }, { status: 400 });
+    // CR-08: Allow percentage discounts from 0% to 100% inclusive, reject invalid values, and prevent negative totals
+    const sanitizedItems: any[] = [];
+    for (const item of items || []) {
+      const qty = Math.max(0, Number(item.quantity) || 0);
+      const price = Math.max(0, Number(item.price) || 0);
+      const rawItemDisc =
+        item.discountPercent !== undefined && item.discountPercent !== '' ? Number(item.discountPercent) : 0;
+      if (isNaN(rawItemDisc) || rawItemDisc < 0 || rawItemDisc > 100) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `Invalid item discount (${item.discountPercent}%) for "${item.name}". Percentage discounts must be between 0% and 100%.`,
+          },
+          { status: 400 }
+        );
+      }
+      const lineTotal = Math.max(0, Math.round(qty * price * (1 - rawItemDisc / 100)));
+      sanitizedItems.push({
+        ...item,
+        quantity: qty,
+        price,
+        discountPercent: rawItemDisc,
+        total: lineTotal,
+      });
     }
+
+    const computedSubtotal = Math.max(
+      0,
+      sanitizedItems.reduce((sum: number, it: any) => sum + (Number(it.total) || 0), 0)
+    );
+
+    const rawBillDiscVal = billDiscountValue !== undefined && billDiscountValue !== '' ? Number(billDiscountValue) : 0;
+    if (isNaN(rawBillDiscVal) || rawBillDiscVal < 0) {
+      return NextResponse.json(
+        { success: false, message: 'Discount cannot be negative.' },
+        { status: 400 }
+      );
+    }
+
+    if (billDiscountType === 'percent' && rawBillDiscVal > 100) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Invalid discount percentage (${rawBillDiscVal}%). Percentage discounts must be between 0% and 100%.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    let computedBillDiscount = 0;
+    if (billDiscountType === 'percent') {
+      computedBillDiscount = Math.round((computedSubtotal * rawBillDiscVal) / 100);
+    } else if (billDiscountType === 'value') {
+      computedBillDiscount = Math.min(computedSubtotal, Math.round(rawBillDiscVal));
+    } else {
+      computedBillDiscount = Math.min(computedSubtotal, Math.max(0, Math.round(Number(discount) || 0)));
+    }
+    computedBillDiscount = Math.min(computedSubtotal, Math.max(0, computedBillDiscount));
+
+    const discountedEligible = Math.max(0, computedSubtotal - computedBillDiscount);
+    const computedTax = settings.gstOnBills ? Math.round(discountedEligible * 0.18) : 0;
+    const computedGrandTotal = Math.max(0, discountedEligible + computedTax);
+    const safeTipAmount = Math.max(0, Number(tipAmount) || 0);
+    const computedPayableAmount = Math.max(0, computedGrandTotal + safeTipAmount);
 
     // BUG-12: Reject checkout if any line item attending staff or tip staff is deactivated
     const allStaff = await clinicService.getStaff();
@@ -82,11 +139,11 @@ export async function POST(req: Request) {
       }
     }
 
-    // FR-46: Validate payments add up to payable amount
-    const targetPayable = Number(payableAmount) || Number(grandTotal) || 0;
+    // FR-46: Validate payments add up to payable amount (supports ₹0 total when 100% discounted)
+    const targetPayable = computedPayableAmount;
     let finalPayments = payments || [];
-    let finalPaidAmount = paidAmount || targetPayable;
-    let finalChangeAmount = changeAmount || 0;
+    let finalPaidAmount = paidAmount !== undefined ? Math.max(0, Number(paidAmount) || 0) : targetPayable;
+    let finalChangeAmount = Math.max(0, Number(changeAmount) || 0);
 
     // If single payment mode or no payments specified, auto-adjust to targetPayable
     if (!finalPayments || finalPayments.length <= 1) {
@@ -95,11 +152,13 @@ export async function POST(req: Request) {
       if (mode.toLowerCase() === 'cash' && origAmt > targetPayable) {
         finalChangeAmount = origAmt - targetPayable;
       }
-      finalPayments = [{
-        mode,
-        amount: targetPayable,
-        type: finalPayments?.[0]?.type || (mode.toLowerCase() === 'cash' ? 'cash' : 'non-cash'),
-      }];
+      finalPayments = targetPayable > 0
+        ? [{
+            mode,
+            amount: targetPayable,
+            type: finalPayments?.[0]?.type || (mode.toLowerCase() === 'cash' ? 'cash' : 'non-cash'),
+          }]
+        : [];
       finalPaidAmount = targetPayable;
     } else {
       const totalPayments = finalPayments.reduce((acc: number, p: any) => acc + (Number(p.amount) || 0), 0);
@@ -123,15 +182,15 @@ export async function POST(req: Request) {
           customerName: customerName || existing.customerName,
           customerMobile: customerMobile || customerPhone || existing.customerMobile,
           date: date || todayStr,
-          items: items || existing.items,
-          subtotal: subtotal || 0,
+          items: sanitizedItems.length > 0 ? sanitizedItems : existing.items,
+          subtotal: computedSubtotal,
           rowDiscountTotal: rowDiscountTotal || 0,
           billDiscountType,
-          billDiscountValue,
-          discount: discount || 0,
-          tax: tax || 0,
-          grandTotal: grandTotal || 0,
-          tipAmount: tipAmount || 0,
+          billDiscountValue: rawBillDiscVal,
+          discount: computedBillDiscount,
+          tax: computedTax,
+          grandTotal: computedGrandTotal,
+          tipAmount: safeTipAmount,
           tipStaffName: tipStaffName || '',
           payableAmount: targetPayable,
           payments: finalPayments,
@@ -147,7 +206,7 @@ export async function POST(req: Request) {
 
         // If package items were sold or redeemed, process them
         const targetCustId = customerId || existing.customerId;
-        for (const item of (items || [])) {
+        for (const item of sanitizedItems) {
           if (item.type === 'package' && item.itemId && targetCustId) {
             await clinicService.sellCustomerPackage({
               customerId: targetCustId,
@@ -171,15 +230,15 @@ export async function POST(req: Request) {
         customerName: customerName || 'Walk-in Client',
         customerMobile: customerMobile || customerPhone || '+91 90000 00000',
         date: date || todayStr,
-        items: items || [],
-        subtotal: subtotal || 0,
+        items: sanitizedItems,
+        subtotal: computedSubtotal,
         rowDiscountTotal: rowDiscountTotal || 0,
         billDiscountType,
-        billDiscountValue,
-        discount: discount || 0,
-        tax: tax || 0,
-        grandTotal: grandTotal || 0,
-        tipAmount: tipAmount || 0,
+        billDiscountValue: rawBillDiscVal,
+        discount: computedBillDiscount,
+        tax: computedTax,
+        grandTotal: computedGrandTotal,
+        tipAmount: safeTipAmount,
         tipStaffName: tipStaffName || '',
         payableAmount: targetPayable,
         payments: finalPayments,

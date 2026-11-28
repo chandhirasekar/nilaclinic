@@ -16,8 +16,10 @@ import {
   DollarSign,
   ArrowRight,
   ShieldAlert,
+  Loader2,
 } from 'lucide-react';
 import { IAppointment, IStaff } from '@/types';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 interface AppointmentDetailModalProps {
   isOpen: boolean;
@@ -60,7 +62,8 @@ export default function AppointmentDetailModal({
 }: AppointmentDetailModalProps) {
   const router = useRouter();
 
-  const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [updatingStatusValue, setUpdatingStatusValue] = useState<string | null>(null);
+  const isUpdatingStatus = updatingStatusValue !== null;
   const [isEditing, setIsEditing] = useState(false);
   const [editDate, setEditDate] = useState('');
   const [editTime, setEditTime] = useState('');
@@ -111,8 +114,8 @@ export default function AppointmentDetailModal({
 
   // Update appointment status directly
   const handleStatusChange = async (newStatus: string) => {
-    if (!appointment) return;
-    setIsUpdatingStatus(true);
+    if (!appointment || isUpdatingStatus) return;
+    setUpdatingStatusValue(newStatus);
     try {
       const isCheckIn = newStatus === 'Arrived';
       const res = await fetch('/api/appointments', {
@@ -134,7 +137,7 @@ export default function AppointmentDetailModal({
     } catch (err) {
       alert('Error updating status');
     } finally {
-      setIsUpdatingStatus(false);
+      setUpdatingStatusValue(null);
     }
   };
 
@@ -368,13 +371,14 @@ export default function AppointmentDetailModal({
               >
                 Cancel
               </button>
-              <button
+              <ButtonLoader
                 type="submit"
-                disabled={isSavingEdit}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-xs transition"
+                isLoading={isSavingEdit}
+                loadingText="Saving..."
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-xs cursor-pointer"
               >
-                {isSavingEdit ? 'Saving...' : 'Save Changes'}
-              </button>
+                Save Changes
+              </ButtonLoader>
             </div>
           </form>
         ) : (
@@ -502,7 +506,11 @@ export default function AppointmentDetailModal({
                         style={{ backgroundColor: st.color }}
                       />
                       <span className="flex-1 truncate">{st.label}</span>
-                      {isActive && <CheckCircle2 className="w-3.5 h-3.5 text-white" />}
+                      {updatingStatusValue === st.value ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        isActive && <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />
+                      )}
                     </button>
                   );
                 })}

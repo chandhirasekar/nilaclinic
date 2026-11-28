@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { UserCheck, Plus, Edit2, ShieldAlert, CheckCircle, XCircle, X, Phone, Mail, Stethoscope, Briefcase, Search, Building2, Filter, Eye, EyeOff, Upload } from 'lucide-react';
+import { UserCheck, Plus, Edit2, ShieldAlert, CheckCircle, XCircle, X, Phone, Mail, Stethoscope, Briefcase, Search, Building2, Filter, Eye, EyeOff, Upload, Trash2, Star } from 'lucide-react';
 import { IUser, IStore } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function UsersManagementPage() {
   const { user, stores, selectedStore } = useClinic();
@@ -32,11 +33,16 @@ export default function UsersManagementPage() {
     experience: '',
     regNo: '',
     focus: '',
+    isFavorite: false,
     assignedStoreIds: [] as string[],
   });
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
+  const [togglingFavoriteId, setTogglingFavoriteId] = useState<string | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
 
   const loadUsers = async () => {
     setLoading(true);
@@ -122,6 +128,7 @@ export default function UsersManagementPage() {
       experience: '',
       regNo: '',
       focus: '',
+      isFavorite: false,
       assignedStoreIds: [defaultBranch],
     });
     setError('');
@@ -143,6 +150,7 @@ export default function UsersManagementPage() {
       experience: (u as any).experience || '',
       regNo: (u as any).regNo || '',
       focus: (u as any).focus || '',
+      isFavorite: Boolean(u.isFavorite),
       assignedStoreIds: u.assignedStoreIds || [],
     });
     setError('');
@@ -167,6 +175,7 @@ export default function UsersManagementPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError('');
     setSuccess('');
 
@@ -175,6 +184,7 @@ export default function UsersManagementPage() {
       return;
     }
 
+    setIsSubmitting(true);
     try {
       if (editingUser) {
         const res = await fetch('/api/users', {
@@ -215,10 +225,15 @@ export default function UsersManagementPage() {
       }
     } catch (err: any) {
       setError(err.message || 'An error occurred');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const toggleUserActive = async (u: IUser) => {
+    const uid = String(u._id);
+    if (togglingUserId) return;
+    setTogglingUserId(uid);
     try {
       const res = await fetch('/api/users', {
         method: 'PUT',
@@ -234,6 +249,70 @@ export default function UsersManagementPage() {
       }
     } catch (err) {
       alert('Error updating user status');
+    } finally {
+      setTogglingUserId(null);
+    }
+  };
+
+  const toggleUserFavorite = async (u: IUser) => {
+    const uid = String(u._id);
+    if (togglingFavoriteId) return;
+    setTogglingFavoriteId(uid);
+    const nextFav = !u.isFavorite;
+    try {
+      const res = await fetch('/api/users', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: u._id,
+          isFavorite: nextFav,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setUsers((prev) =>
+          prev.map((item) => (String(item._id) === uid ? { ...item, isFavorite: nextFav } : item))
+        );
+      } else {
+        alert(data.message || 'Failed to update favorite status');
+      }
+    } catch {
+      alert('Error updating favorite status');
+    } finally {
+      setTogglingFavoriteId(null);
+    }
+  };
+
+  const handleDeleteUser = async (u: IUser) => {
+    const uid = String(u._id);
+    if (deletingUserId) return;
+    if (u.role === 'admin') {
+      alert('Administrator accounts cannot be deleted.');
+      return;
+    }
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${u.name}" (${u.role})? Linked historical consultations and medical records will be preserved.`
+    );
+    if (!confirmed) return;
+
+    setDeletingUserId(uid);
+    try {
+      const res = await fetch(`/api/users?id=${encodeURIComponent(uid)}`, {
+        method: 'DELETE',
+        headers: {
+          ...(user?.role ? { 'x-user-role': user.role } : {}),
+        },
+      });
+      const data = await res.json();
+      if (data.success) {
+        await loadUsers();
+      } else {
+        alert(data.message || 'Failed to delete user');
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Error deleting user');
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -373,13 +452,40 @@ export default function UsersManagementPage() {
                     <span>{u.role}</span>
                   </span>
 
-                  <span
-                    className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                      u.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'
-                    }`}
-                  >
-                    {u.isActive ? 'Active' : 'Deactivated'}
-                  </span>
+                  <div className="flex items-center space-x-1.5">
+                    {u.role === 'doctor' && (
+                      <button
+                        type="button"
+                        onClick={() => toggleUserFavorite(u)}
+                        disabled={togglingFavoriteId === String(u._id)}
+                        title={
+                          u.isFavorite
+                            ? 'Favorited on Home Page (click to remove)'
+                            : 'Select favorite doctor for Home Page'
+                        }
+                        className={`inline-flex items-center space-x-1 px-2 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer disabled:opacity-50 ${
+                          u.isFavorite
+                            ? 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+                            : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-amber-600 hover:border-amber-200 hover:bg-amber-50/50'
+                        }`}
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            u.isFavorite ? 'fill-amber-400 text-amber-500' : 'text-slate-400'
+                          }`}
+                        />
+                        {u.isFavorite && <span>Home</span>}
+                      </button>
+                    )}
+
+                    <span
+                      className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                        u.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'
+                      }`}
+                    >
+                      {u.isActive ? 'Active' : 'Deactivated'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex items-center space-x-3 mb-2">
@@ -444,24 +550,42 @@ export default function UsersManagementPage() {
 
               {/* Actions */}
               <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
-                <button
+                <ButtonLoader
+                  type="button"
+                  isLoading={togglingUserId === String(u._id)}
+                  loadingText="Updating..."
                   onClick={() => toggleUserActive(u)}
-                  className={`text-xs sm:text-sm font-bold px-3 py-1.5 rounded-lg transition-all ${
+                  className={`text-xs sm:text-sm font-bold px-3 py-1.5 rounded-lg cursor-pointer ${
                     u.isActive
                       ? 'bg-red-50 text-red-700 hover:bg-red-100'
                       : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                   }`}
                 >
                   {u.isActive ? 'Deactivate User' : 'Activate User'}
-                </button>
+                </ButtonLoader>
 
-                <button
-                  onClick={() => handleOpenEdit(u)}
-                  className="p-1.5 text-slate-600 hover:text-sky-600 hover:bg-sky-50 rounded-lg transition-colors flex items-center space-x-1 text-xs sm:text-sm font-bold"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                  <span>Edit</span>
-                </button>
+                <div className="flex items-center space-x-1">
+                  <button
+                    onClick={() => handleOpenEdit(u)}
+                    className="p-1.5 text-slate-600 hover:text-sky-600 hover:bg-sky-50 rounded-lg transition-colors flex items-center space-x-1 text-xs sm:text-sm font-bold cursor-pointer"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>Edit</span>
+                  </button>
+                  {u.role !== 'admin' && (
+                    <ButtonLoader
+                      type="button"
+                      isLoading={deletingUserId === String(u._id)}
+                      loadingText="Deleting..."
+                      onClick={() => handleDeleteUser(u)}
+                      className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg text-xs sm:text-sm font-bold space-x-1 cursor-pointer"
+                      title="Delete user (preserves historical patient records)"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </ButtonLoader>
+                  )}
+                </div>
               </div>
             </div>
           );
@@ -675,6 +799,19 @@ export default function UsersManagementPage() {
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none text-sm font-medium"
                     />
                   </div>
+
+                  <label className="flex items-center space-x-2.5 p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={formData.isFavorite}
+                      onChange={(e) => setFormData({ ...formData, isFavorite: e.target.checked })}
+                      className="h-4 w-4 text-amber-600 rounded border-amber-300 focus:ring-amber-500"
+                    />
+                    <Star className={`w-4 h-4 ${formData.isFavorite ? 'fill-amber-400 text-amber-500' : 'text-amber-500'}`} />
+                    <span className="text-xs font-bold text-slate-800">
+                      Feature as Favorite Specialist on Home Page (Top 3 Showcase)
+                    </span>
+                  </label>
                 </>
               )}
 
@@ -734,12 +871,14 @@ export default function UsersManagementPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs text-sm"
+                  isLoading={isSubmitting}
+                  loadingText={editingUser ? 'Saving User...' : 'Creating User...'}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs text-sm cursor-pointer"
                 >
                   {editingUser ? 'Save User' : 'Create User'}
-                </button>
+                </ButtonLoader>
               </div>
             </form>
           </div>

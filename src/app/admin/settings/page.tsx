@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { IClinicSettings, IPaymentMode } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function SettingsMasterPage() {
   const { user } = useClinic();
@@ -23,6 +24,9 @@ export default function SettingsMasterPage() {
   const [newModeName, setNewModeName] = useState('');
   const [newModeType, setNewModeType] = useState<'cash' | 'non-cash'>('non-cash');
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [isAddingMode, setIsAddingMode] = useState(false);
+  const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
 
   const loadSettingsAndModes = async () => {
     setLoading(true);
@@ -48,8 +52,9 @@ export default function SettingsMasterPage() {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!settings) return;
+    if (!settings || isSavingSettings) return;
 
+    setIsSavingSettings(true);
     try {
       const res = await fetch('/api/masters/settings', {
         method: 'PUT',
@@ -60,16 +65,21 @@ export default function SettingsMasterPage() {
       if (data.success) {
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 2500);
+      } else {
+        alert(data.message || 'Failed to save settings');
       }
     } catch (err) {
       alert('Failed to save settings');
+    } finally {
+      setIsSavingSettings(false);
     }
   };
 
   const handleAddPaymentMode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newModeName.trim()) return;
+    if (!newModeName.trim() || isAddingMode) return;
 
+    setIsAddingMode(true);
     try {
       const res = await fetch('/api/masters/payment-modes', {
         method: 'POST',
@@ -84,9 +94,13 @@ export default function SettingsMasterPage() {
       if (data.success) {
         setNewModeName('');
         await loadSettingsAndModes();
+      } else {
+        alert(data.message || 'Failed to add payment mode');
       }
     } catch (err) {
       alert('Failed to add payment mode');
+    } finally {
+      setIsAddingMode(false);
     }
   };
 
@@ -186,11 +200,18 @@ export default function SettingsMasterPage() {
               </label>
               <input
                 type="number"
+                min={0}
+                max={100}
                 value={settings.maxStaffDiscountPercent}
-                onChange={(e) => setSettings({ ...settings, maxStaffDiscountPercent: Number(e.target.value) })}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    maxStaffDiscountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                  })
+                }
                 className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
               />
-              <span className="text-xs text-slate-500 mt-0.5 block font-medium">Staff cannot discount above this %; Admin can.</span>
+              <span className="text-xs text-slate-500 mt-0.5 block font-medium">Allowed range: 0% – 100%.</span>
             </div>
 
             <div>
@@ -386,9 +407,13 @@ export default function SettingsMasterPage() {
             <span className="text-xs text-slate-600 font-medium">
               Covers gross sales, discounts, net collections, payment mode split, bills count, and appointments.
             </span>
-            <button
+            <ButtonLoader
               type="button"
+              isLoading={isSendingTestEmail}
+              loadingText="Sending Test Email..."
               onClick={async () => {
+                if (isSendingTestEmail) return;
+                setIsSendingTestEmail(true);
                 try {
                   const res = await fetch('/api/reports/daily-email', {
                     method: 'POST',
@@ -403,12 +428,14 @@ export default function SettingsMasterPage() {
                   }
                 } catch (err) {
                   alert('Failed to send test email');
+                } finally {
+                  setIsSendingTestEmail(false);
                 }
               }}
-              className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs sm:text-sm border border-indigo-200 transition"
+              className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs sm:text-sm border border-indigo-200 cursor-pointer"
             >
               Send Test Email Now
-            </button>
+            </ButtonLoader>
           </div>
         </div>
 
@@ -455,25 +482,29 @@ export default function SettingsMasterPage() {
               <option value="non-cash">Non-Cash</option>
               <option value="cash">Cash</option>
             </select>
-            <button
+            <ButtonLoader
               type="button"
+              isLoading={isAddingMode}
+              loadingText="Adding..."
               onClick={handleAddPaymentMode}
-              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-sm font-bold shadow-xs"
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-sm font-bold shadow-xs cursor-pointer"
             >
               Add Mode
-            </button>
+            </ButtonLoader>
           </div>
         </div>
 
         {/* Save Bar */}
         <div className="flex justify-end pt-2">
-          <button
+          <ButtonLoader
             type="submit"
-            className="flex items-center space-x-2 px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm sm:text-base rounded-xl shadow-md transition-all"
+            isLoading={isSavingSettings}
+            loadingText="Saving Settings..."
+            className="space-x-2 px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm sm:text-base rounded-xl shadow-md cursor-pointer"
           >
             <Save className="w-4 h-4" />
-            <span>Save All Configuration & Rules</span>
-          </button>
+            <span>Save All Configuration &amp; Rules</span>
+          </ButtonLoader>
         </div>
       </form>
     </div>

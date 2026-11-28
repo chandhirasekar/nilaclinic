@@ -24,6 +24,7 @@ import { useClinic } from '@/context/ClinicContext';
 import PackageSchedulerModal from '@/components/admin/PackageSchedulerModal';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function PackagesPage() {
   const { user, selectedStore, stores } = useClinic();
@@ -44,6 +45,7 @@ export default function PackagesPage() {
   const [packagePrice, setPackagePrice] = useState<number>(5000);
   const [validityDays, setValidityDays] = useState<number>(180);
   const [availableStores, setAvailableStores] = useState<string[]>(['ALL']);
+  const [isCreatingPackage, setIsCreatingPackage] = useState(false);
 
   // Customer Packages Tab
   const [searchPackageQuery, setSearchPackageQuery] = useState('');
@@ -159,11 +161,13 @@ export default function PackagesPage() {
   // Create Package submit
   const handleCreatePackage = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreatingPackage) return;
     if (!packageName.trim() || selectedServices.length === 0 || !packagePrice) {
       alert('Please provide package name, at least one service, and price.');
       return;
     }
 
+    setIsCreatingPackage(true);
     try {
       const res = await fetch('/api/packages', {
         method: 'POST',
@@ -182,12 +186,14 @@ export default function PackagesPage() {
         setShowCreateModal(false);
         setPackageName('');
         setSelectedServices([]);
-        loadData();
+        await loadData();
       } else {
         alert(data.message || 'Failed to create package');
       }
     } catch (err) {
       alert('Error creating package');
+    } finally {
+      setIsCreatingPackage(false);
     }
   };
 
@@ -454,13 +460,15 @@ export default function PackagesPage() {
                   className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none"
                 />
               </div>
-              <button
+              <ButtonLoader
+                type="button"
                 onClick={handleCustomerSearch}
-                disabled={isSearchingClient}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-xl text-sm font-bold transition shadow-xs"
+                isLoading={isSearchingClient}
+                loadingText="Searching..."
+                className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-xl text-sm font-bold shadow-xs cursor-pointer"
               >
-                {isSearchingClient ? 'Searching...' : 'Search'}
-              </button>
+                Search
+              </ButtonLoader>
             </div>
 
             {searchedCustomer && (
@@ -783,12 +791,14 @@ export default function PackagesPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium transition"
+                  isLoading={isCreatingPackage}
+                  loadingText="Saving Package..."
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium cursor-pointer"
                 >
                   Save Package
-                </button>
+                </ButtonLoader>
               </div>
             </form>
           </div>
@@ -860,13 +870,14 @@ export default function PackagesPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  disabled={isAdjusting}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium transition"
+                  isLoading={isAdjusting}
+                  loadingText="Saving..."
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium cursor-pointer"
                 >
-                  {isAdjusting ? 'Saving...' : 'Confirm Adjustment'}
-                </button>
+                  Confirm Adjustment
+                </ButtonLoader>
               </div>
             </form>
           </div>

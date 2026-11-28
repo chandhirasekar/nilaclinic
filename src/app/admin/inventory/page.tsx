@@ -5,12 +5,14 @@ import { Plus, Search, AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { IInventory } from '@/types';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function InventoryPage() {
   const [items, setItems] = useState<IInventory[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [showModal, setShowModal] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [newItem, setNewItem] = useState({
     name: '',
@@ -38,6 +40,8 @@ export default function InventoryPage() {
 
   const handleCreateItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
     try {
       const res = await fetch('/api/inventory', {
         method: 'POST',
@@ -52,6 +56,8 @@ export default function InventoryPage() {
       }
     } catch (err) {
       alert('Error creating inventory item');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -212,12 +218,14 @@ export default function InventoryPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-xl shadow-xs"
+                  isLoading={isSubmitting}
+                  loadingText="Saving Item..."
+                  className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-xl shadow-xs cursor-pointer"
                 >
                   Save Stock Item
-                </button>
+                </ButtonLoader>
               </div>
             </form>
           </div>

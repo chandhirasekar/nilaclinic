@@ -18,11 +18,13 @@ import {
   Eye,
   EyeOff,
   Trash2,
+  Star,
 } from 'lucide-react';
 import { IStaff, StaffDesignation } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function StaffMasterPage() {
   const { stores, selectedStore, user } = useClinic();
@@ -33,6 +35,10 @@ export default function StaffMasterPage() {
   const [showModal, setShowModal] = useState(false);
   const [showStaffPassword, setShowStaffPassword] = useState(false);
   const [editingStaff, setEditingStaff] = useState<IStaff | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [togglingStaffId, setTogglingStaffId] = useState<string | null>(null);
+  const [togglingFavoriteId, setTogglingFavoriteId] = useState<string | null>(null);
+  const [deletingStaffId, setDeletingStaffId] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -117,11 +123,13 @@ export default function StaffMasterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (formData.stores.length === 0) {
       alert('Please assign the staff member to at least one clinic store.');
       return;
     }
 
+    setIsSubmitting(true);
     try {
       if (editingStaff) {
         const res = await fetch('/api/masters/staff', {
@@ -136,6 +144,8 @@ export default function StaffMasterPage() {
         if (data.success) {
           setShowModal(false);
           await loadStaff();
+        } else {
+          alert(data.message || 'Failed to update staff record');
         }
       } else {
         const res = await fetch('/api/masters/staff', {
@@ -147,14 +157,20 @@ export default function StaffMasterPage() {
         if (data.success) {
           setShowModal(false);
           await loadStaff();
+        } else {
+          alert(data.message || 'Failed to create staff record');
         }
       }
     } catch (err) {
       alert('Failed to save staff record');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const toggleStaffActive = async (st: IStaff) => {
+    if (togglingStaffId) return;
+    setTogglingStaffId(st._id);
     try {
       const res = await fetch('/api/masters/staff', {
         method: 'PUT',
@@ -170,10 +186,42 @@ export default function StaffMasterPage() {
       }
     } catch (e) {
       alert('Error updating status');
+    } finally {
+      setTogglingStaffId(null);
+    }
+  };
+
+  const toggleStaffFavorite = async (st: IStaff) => {
+    const sid = String(st._id);
+    if (togglingFavoriteId) return;
+    setTogglingFavoriteId(sid);
+    const nextFav = !st.isFavorite;
+    try {
+      const res = await fetch('/api/masters/staff', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: st._id,
+          isFavorite: nextFav,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setStaffList((prev) =>
+          prev.map((item) => (String(item._id) === sid ? { ...item, isFavorite: nextFav } : item))
+        );
+      } else {
+        alert(data.message || 'Error updating favorite status');
+      }
+    } catch {
+      alert('Error updating favorite status');
+    } finally {
+      setTogglingFavoriteId(null);
     }
   };
 
   const handleDeleteStaff = async (st: IStaff) => {
+    if (deletingStaffId) return;
     const isNonDeletableAdmin =
       st.loginRole === 'Admin' ||
       (st.designation as string) === 'Admin' ||
@@ -188,6 +236,7 @@ export default function StaffMasterPage() {
     const confirmed = window.confirm(`Are you sure you want to delete staff member "${st.name}"? This action cannot be undone.`);
     if (!confirmed) return;
 
+    setDeletingStaffId(st._id);
     try {
       const res = await fetch(`/api/masters/staff?id=${encodeURIComponent(st._id)}`, {
         method: 'DELETE',
@@ -200,6 +249,8 @@ export default function StaffMasterPage() {
       }
     } catch (e: any) {
       alert(e.message || 'Error deleting staff member');
+    } finally {
+      setDeletingStaffId(null);
     }
   };
 
@@ -298,13 +349,40 @@ export default function StaffMasterPage() {
                     <span className="text-[11px] font-mono text-slate-400">ID: {st._id.slice(-6)}</span>
                   </div>
 
-                  <span
-                    className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                      st.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'
-                    }`}
-                  >
-                    {st.isActive ? 'Active' : 'Deactivated'}
-                  </span>
+                  <div className="flex items-center space-x-1.5">
+                    {st.designation === 'Doctor' && (
+                      <button
+                        type="button"
+                        onClick={() => toggleStaffFavorite(st)}
+                        disabled={togglingFavoriteId === String(st._id)}
+                        title={
+                          st.isFavorite
+                            ? 'Favorited on Home Page (click to remove)'
+                            : 'Select favorite doctor for Home Page'
+                        }
+                        className={`inline-flex items-center space-x-1 px-2 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer disabled:opacity-50 ${
+                          st.isFavorite
+                            ? 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+                            : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-amber-600 hover:border-amber-200 hover:bg-amber-50/50'
+                        }`}
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            st.isFavorite ? 'fill-amber-400 text-amber-500' : 'text-slate-400'
+                          }`}
+                        />
+                        {st.isFavorite && <span>Home</span>}
+                      </button>
+                    )}
+
+                    <span
+                      className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                        st.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'
+                      }`}
+                    >
+                      {st.isActive ? 'Active' : 'Deactivated'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex items-center space-x-3 min-h-[46px]">
@@ -369,14 +447,17 @@ export default function StaffMasterPage() {
 
               {/* Actions */}
               <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                <button
+                <ButtonLoader
+                  type="button"
+                  isLoading={togglingStaffId === st._id}
+                  loadingText="Updating..."
                   onClick={() => toggleStaffActive(st)}
-                  className={`text-xs sm:text-sm font-bold px-3 py-1 rounded-lg transition-all ${
+                  className={`text-xs sm:text-sm font-bold px-3 py-1 rounded-lg cursor-pointer ${
                     st.isActive ? 'text-red-600 hover:bg-red-50' : 'text-emerald-700 hover:bg-emerald-50'
                   }`}
                 >
                   {st.isActive ? 'Deactivate' : 'Activate'}
-                </button>
+                </ButtonLoader>
 
                 <div className="flex items-center space-x-1">
                   <button
@@ -388,14 +469,17 @@ export default function StaffMasterPage() {
                   </button>
 
                   {user?.role === 'admin' && !isNonDeletableAdmin && (
-                    <button
+                    <ButtonLoader
+                      type="button"
+                      isLoading={deletingStaffId === st._id}
+                      loadingText="Deleting..."
                       onClick={() => handleDeleteStaff(st)}
-                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg text-xs sm:text-sm font-bold flex items-center space-x-1"
+                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg text-xs sm:text-sm font-bold space-x-1 cursor-pointer"
                       title="Delete Staff Member (Admin only)"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Delete</span>
-                    </button>
+                    </ButtonLoader>
                   )}
                 </div>
               </div>
@@ -578,12 +662,14 @@ export default function StaffMasterPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs text-sm"
+                  isLoading={isSubmitting}
+                  loadingText={editingStaff ? 'Saving Staff...' : 'Creating Staff...'}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs text-sm cursor-pointer"
                 >
                   {editingStaff ? 'Save Staff' : 'Create Staff'}
-                </button>
+                </ButtonLoader>
               </div>
             </form>
           </div>

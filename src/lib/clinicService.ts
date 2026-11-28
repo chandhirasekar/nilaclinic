@@ -497,6 +497,7 @@ class ClinicService {
     { _id: 'pm-3', name: 'UPI', type: 'non-cash', displayOrder: 3, isActive: true },
     { _id: 'pm-4', name: 'NEFT', type: 'non-cash', displayOrder: 4, isActive: true },
     { _id: 'pm-5', name: 'Bajaj Health EMI', type: 'non-cash', displayOrder: 5, isActive: true },
+    { _id: 'pm-6', name: 'EMI', type: 'non-cash', displayOrder: 6, isActive: true },
   ];
 
   private clinicSettings: IClinicSettings = {
@@ -509,7 +510,7 @@ class ClinicService {
     billFooter: 'Thank you for choosing Nila Clinic! We care for your skin and hair health.',
     printSize: '80mm',
     gstOnBills: false, // Default off in BRD v3.0
-    maxStaffDiscountPercent: 10,
+    maxStaffDiscountPercent: 100,
     staffCanEditPrice: false,
     backDatedBillingRoles: ['admin'],
     slotInterval: 15,
@@ -1004,6 +1005,7 @@ class ClinicService {
   }
 
   async createUser(data: Partial<IUser>): Promise<IUser> {
+    const nowIso = new Date().toISOString();
     const newUser: IUser = {
       _id: `user-${Date.now()}`,
       email: (data.email || '').toLowerCase().trim(),
@@ -1019,7 +1021,10 @@ class ClinicService {
       assignedStoreIds: data.assignedStoreIds || ['NILA-TH'],
       primaryStoreId: data.primaryStoreId || data.assignedStoreIds?.[0] || 'NILA-TH',
       specialization: data.specialization,
+      isFavorite: Boolean(data.isFavorite),
       isActive: data.isActive !== false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
     try {
@@ -1051,8 +1056,14 @@ class ClinicService {
                 showInAppointmentCalendar: true,
                 hasLogin: true,
                 loginRole: saved.role === 'doctor' ? 'Doctor' : 'Staff',
+                isFavorite: Boolean(saved.isFavorite),
                 isActive: saved.isActive !== false,
               });
+            } else if (saved.isFavorite !== undefined) {
+              await (Staff as any).updateOne(
+                { _id: existingStaff._id },
+                { $set: { isFavorite: Boolean(saved.isFavorite) } }
+              );
             }
           } catch (stErr) {
             console.error('Error auto-syncing staff record:', stErr);
@@ -1072,16 +1083,21 @@ class ClinicService {
   }
 
   async updateUser(id: string, updates: Partial<IUser>): Promise<IUser | null> {
+    const cleanUpdates = { ...updates, updatedAt: new Date().toISOString() };
     try {
       const db = await connectToDatabase();
       if (db) {
-        const doc = await (User as any).findByIdAndUpdate(id, updates, { new: true }).lean();
+        const doc = await (User as any).findByIdAndUpdate(id, { $set: updates }, { new: true }).lean();
         if (doc) {
+          doc._id = String(doc._id);
           const idx = this.users.findIndex(u => u._id === id);
-          if (idx !== -1) this.users[idx] = { ...this.users[idx], ...updates };
+          if (idx !== -1) this.users[idx] = { ...this.users[idx], ...cleanUpdates };
 
-          // Sync isActive status with Staff collection if updated
-          if (updates.isActive !== undefined) {
+          // Sync isActive / isFavorite status with Staff collection if updated
+          const staffSyncSet: Record<string, any> = {};
+          if (updates.isActive !== undefined) staffSyncSet.isActive = updates.isActive;
+          if (updates.isFavorite !== undefined) staffSyncSet.isFavorite = Boolean(updates.isFavorite);
+          if (Object.keys(staffSyncSet).length > 0) {
             await (Staff as any).updateMany(
               {
                 $or: [
@@ -1089,17 +1105,44 @@ class ClinicService {
                   ...(doc.name ? [{ name: { $regex: new RegExp(`^${doc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } }] : []),
                 ],
               },
-              { $set: { isActive: updates.isActive } }
+              { $set: staffSyncSet }
             );
           }
           return doc as any;
+        }
+
+        // If id came from a Staff-only Doctor surfaced in /api/users, update Staff & any linked User
+        if (mongoose.isValidObjectId(id)) {
+          const staffDoc = await (Staff as any).findByIdAndUpdate(id, { $set: updates }, { new: true }).lean();
+          if (staffDoc) {
+            staffDoc._id = String(staffDoc._id);
+            const userSyncSet: Record<string, any> = {};
+            if (updates.isActive !== undefined) userSyncSet.isActive = updates.isActive;
+            if (updates.isFavorite !== undefined) userSyncSet.isFavorite = Boolean(updates.isFavorite);
+            if (Object.keys(userSyncSet).length > 0) {
+              await (User as any).updateMany(
+                {
+                  $or: [
+                    ...(staffDoc.email ? [{ email: staffDoc.email.toLowerCase() }] : []),
+                    ...(staffDoc.name ? [{ name: { $regex: new RegExp(`^${staffDoc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } }] : []),
+                  ],
+                },
+                { $set: userSyncSet }
+              );
+            }
+            return {
+              ...staffDoc,
+              role: staffDoc.designation === 'Doctor' ? 'doctor' : 'staff',
+              assignedStoreIds: staffDoc.stores || [],
+            } as any;
+          }
         }
       }
     } catch (e) { }
 
     const idx = this.users.findIndex(u => u._id === id || u.email === id);
     if (idx !== -1) {
-      this.users[idx] = { ...this.users[idx], ...updates };
+      this.users[idx] = { ...this.users[idx], ...cleanUpdates };
       return this.users[idx];
     }
     return null;
@@ -1148,6 +1191,9 @@ class ClinicService {
               if (du.isActive === false) {
                 matchedStaff.isActive = false;
               }
+              if (du.isFavorite !== undefined && matchedStaff.isFavorite === undefined) {
+                matchedStaff.isFavorite = Boolean(du.isFavorite);
+              }
             } else {
               staffList.push({
                 _id: String(du._id),
@@ -1161,7 +1207,10 @@ class ClinicService {
                 showInAppointmentCalendar: true,
                 hasLogin: true,
                 loginRole: 'Doctor',
+                isFavorite: Boolean(du.isFavorite),
                 isActive: du.isActive !== false,
+                updatedAt: du.updatedAt,
+                createdAt: du.createdAt,
               } as any);
             }
           }
@@ -1335,16 +1384,21 @@ class ClinicService {
   }
 
   async updateStaff(id: string, updates: Partial<IStaff>): Promise<IStaff | null> {
+    const cleanUpdates = { ...updates, updatedAt: new Date().toISOString() };
     try {
       const db = await connectToDatabase();
       if (db) {
-        const doc = await (Staff as any).findByIdAndUpdate(id, updates, { new: true }).lean();
+        const doc = await (Staff as any).findByIdAndUpdate(id, { $set: updates }, { new: true }).lean();
         if (doc) {
+          doc._id = String(doc._id);
           const idx = this.staff.findIndex(s => s._id === id);
-          if (idx !== -1) this.staff[idx] = { ...this.staff[idx], ...updates };
+          if (idx !== -1) this.staff[idx] = { ...this.staff[idx], ...cleanUpdates };
 
-          // Sync isActive status with User collection if updated
-          if (updates.isActive !== undefined) {
+          // Sync isActive / isFavorite status with User collection if updated
+          const userSyncSet: Record<string, any> = {};
+          if (updates.isActive !== undefined) userSyncSet.isActive = updates.isActive;
+          if (updates.isFavorite !== undefined) userSyncSet.isFavorite = Boolean(updates.isFavorite);
+          if (Object.keys(userSyncSet).length > 0) {
             await (User as any).updateMany(
               {
                 $or: [
@@ -1352,23 +1406,118 @@ class ClinicService {
                   ...(doc.name ? [{ name: { $regex: new RegExp(`^${doc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } }] : []),
                 ],
               },
-              { $set: { isActive: updates.isActive } }
+              { $set: userSyncSet }
             );
           }
           return doc as any;
+        }
+
+        // If id belongs to a Doctor from User collection surfaced via Staff Master, update User too
+        if (mongoose.isValidObjectId(id)) {
+          const userDoc = await (User as any).findByIdAndUpdate(id, { $set: updates }, { new: true }).lean();
+          if (userDoc) {
+            userDoc._id = String(userDoc._id);
+            return userDoc as any;
+          }
         }
       }
     } catch (e) { }
 
     const idx = this.staff.findIndex(s => s._id === id);
     if (idx !== -1) {
-      this.staff[idx] = { ...this.staff[idx], ...updates };
+      this.staff[idx] = { ...this.staff[idx], ...cleanUpdates };
       return this.staff[idx];
     }
     return null;
   }
 
+  async deleteUser(id: string): Promise<{ deleted: boolean; name?: string }> {
+    let deletedName = '';
+    let foundAny = false;
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const isValidOid = mongoose.isValidObjectId ? mongoose.isValidObjectId(id) : false;
+        const userQuery = isValidOid
+          ? { $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }] }
+          : { $or: [{ email: id.toLowerCase() }, { username: id.toLowerCase() }] };
+
+        const userDoc = await (User as any).findOne(userQuery).lean();
+        if (userDoc) {
+          if (userDoc.role === 'admin') {
+            throw new Error('Administrator accounts cannot be deleted.');
+          }
+          foundAny = true;
+          deletedName = userDoc.name || '';
+          await (User as any).deleteOne({ _id: userDoc._id });
+
+          // Also remove matching Staff entry (by email or exact name) without touching consultations/invoices
+          const staffMatchOr: any[] = [];
+          if (userDoc.email) staffMatchOr.push({ email: userDoc.email.toLowerCase() });
+          if (userDoc.name) {
+            staffMatchOr.push({
+              name: { $regex: new RegExp(`^${userDoc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+            });
+          }
+          if (staffMatchOr.length > 0) {
+            await (Staff as any).deleteMany({ $or: staffMatchOr, loginRole: { $ne: 'Admin' } });
+          }
+        } else if (isValidOid) {
+          // If id came from a Staff-only record surfaced via /api/users, delete that Staff & any linked non-admin User
+          const staffDoc = await (Staff as any).findOne({ $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }] }).lean();
+          if (staffDoc) {
+            if (staffDoc.loginRole === 'Admin' || staffDoc.designation === 'Admin') {
+              throw new Error('Administrator accounts cannot be deleted.');
+            }
+            foundAny = true;
+            deletedName = staffDoc.name || '';
+            await (Staff as any).deleteOne({ _id: staffDoc._id });
+            const userMatchOr: any[] = [];
+            if (staffDoc.email) userMatchOr.push({ email: staffDoc.email.toLowerCase() });
+            if (staffDoc.name) {
+              userMatchOr.push({
+                name: { $regex: new RegExp(`^${staffDoc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+              });
+            }
+            if (userMatchOr.length > 0) {
+              await (User as any).deleteMany({ $or: userMatchOr, role: { $ne: 'admin' } });
+            }
+          }
+        }
+
+        if (!foundAny) {
+          // Check in-memory fallback before throwing not found
+          const memUser = this.users.find(u => u._id === id || u.email === id);
+          if (!memUser) {
+            throw new Error('User not found');
+          }
+        }
+      }
+    } catch (e) {
+      console.error('Error deleting user:', e);
+      throw e;
+    }
+
+    const memIdx = this.users.findIndex(u => u._id === id || u.email === id);
+    if (memIdx !== -1) {
+      if (this.users[memIdx].role === 'admin') {
+        throw new Error('Administrator accounts cannot be deleted.');
+      }
+      deletedName = deletedName || this.users[memIdx].name;
+      const emailLow = (this.users[memIdx].email || '').toLowerCase();
+      const nameLow = (this.users[memIdx].name || '').toLowerCase();
+      this.users.splice(memIdx, 1);
+      this.staff = this.staff.filter(
+        s => (s.email || '').toLowerCase() !== emailLow && (s.name || '').toLowerCase() !== nameLow
+      );
+      foundAny = true;
+    }
+
+    return { deleted: foundAny, name: deletedName };
+  }
+
   async deleteStaff(id: string): Promise<boolean> {
+    let found = false;
     try {
       const db = await connectToDatabase();
       if (db) {
@@ -1379,9 +1528,37 @@ class ClinicService {
           if (staffDoc.loginRole === 'Admin' || staffDoc.designation === 'Admin') {
             throw new Error('Admin role users cannot be deleted');
           }
+          found = true;
           await (Staff as any).deleteOne({ _id: staffDoc._id });
-          if (staffDoc.email) {
-            await (User as any).deleteOne({ email: staffDoc.email.toLowerCase(), role: { $ne: 'admin' } });
+          const userMatchOr: any[] = [];
+          if (staffDoc.email) userMatchOr.push({ email: staffDoc.email.toLowerCase() });
+          if (staffDoc.name) {
+            userMatchOr.push({
+              name: { $regex: new RegExp(`^${staffDoc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+            });
+          }
+          if (userMatchOr.length > 0) {
+            await (User as any).deleteMany({ $or: userMatchOr, role: { $ne: 'admin' } });
+          }
+        } else if (isValidOid) {
+          // Staff list merges doctors from User collection whose _id is a User._id
+          const userDoc = await (User as any).findOne({ $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }] }).lean();
+          if (userDoc) {
+            if (userDoc.role === 'admin') {
+              throw new Error('Admin role users cannot be deleted');
+            }
+            found = true;
+            await (User as any).deleteOne({ _id: userDoc._id });
+            const staffMatchOr: any[] = [];
+            if (userDoc.email) staffMatchOr.push({ email: userDoc.email.toLowerCase() });
+            if (userDoc.name) {
+              staffMatchOr.push({
+                name: { $regex: new RegExp(`^${userDoc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+              });
+            }
+            if (staffMatchOr.length > 0) {
+              await (Staff as any).deleteMany({ $or: staffMatchOr, loginRole: { $ne: 'Admin' } });
+            }
           }
         }
       }
@@ -1389,7 +1566,17 @@ class ClinicService {
       console.error('Error deleting staff:', e);
       throw e;
     }
+
+    const prevStaffLen = this.staff.length;
     this.staff = this.staff.filter(s => s._id !== id);
+    const prevUserLen = this.users.length;
+    this.users = this.users.filter(u => !(u._id === id && u.role !== 'admin'));
+    if (this.staff.length < prevStaffLen || this.users.length < prevUserLen) {
+      found = true;
+    }
+    if (!found) {
+      throw new Error('Staff member not found');
+    }
     return true;
   }
 
@@ -1587,7 +1774,16 @@ class ClinicService {
       const db = await connectToDatabase();
       if (db) {
         const docs = await (PaymentMode as any).find({ isActive: true }).sort({ displayOrder: 1 }).lean();
-        if (docs && docs.length > 0) return docs as any;
+        if (docs && docs.length > 0) {
+          const hasEmi = docs.some((d: any) => String(d.name || '').trim().toLowerCase() === 'emi');
+          if (!hasEmi) {
+            return [
+              ...(docs as any),
+              { _id: 'pm-6', name: 'EMI', type: 'non-cash', displayOrder: docs.length + 1, isActive: true },
+            ];
+          }
+          return docs as any;
+        }
       }
     } catch (e) { }
     return this.paymentModes;
@@ -2706,21 +2902,76 @@ class ClinicService {
     return res;
   }
 
+  async getVisitById(id: string): Promise<IVisit | null> {
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const isValidOid = mongoose.isValidObjectId ? mongoose.isValidObjectId(id) : false;
+        const query = isValidOid ? { $or: [{ _id: id }, { visitId: id }] } : { visitId: id };
+        const doc = await (Visit as any).findOne(query).lean();
+        if (doc) return { ...doc, _id: doc._id?.toString() };
+      }
+    } catch (e) {}
+    return this.visits.find(v => v._id === id || v.visitId === id) || null;
+  }
+
   async createVisit(data: Partial<IVisit>): Promise<IVisit> {
     const visitUnique = data.visitId || `VIS-${Date.now().toString().slice(-6)}`;
+    const patientId = data.patientId || `CID-${Date.now()}`;
+    const patientPhone = data.patientPhone || '';
+
+    // CR-04: Compute sequential consultationNumber (1, 2, 3...) per permanent patient
+    let nextConsultationNum = 1;
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const matchOr: any[] = [{ patientId }];
+        if (patientPhone) matchOr.push({ patientPhone });
+        const existingVisits = await (Visit as any)
+          .find({ $or: matchOr })
+          .select('consultationNumber createdAt')
+          .sort({ createdAt: 1 })
+          .lean();
+        if (existingVisits && existingVisits.length > 0) {
+          const maxNum = existingVisits.reduce((acc: number, v: any, idx: number) => {
+            const num = typeof v.consultationNumber === 'number' ? v.consultationNumber : idx + 1;
+            return Math.max(acc, num);
+          }, 0);
+          nextConsultationNum = maxNum + 1;
+        }
+      } else {
+        const existingMem = this.visits.filter(
+          v => v.patientId === patientId || (patientPhone && v.patientPhone === patientPhone)
+        );
+        if (existingMem.length > 0) {
+          const maxNum = existingMem.reduce(
+            (acc, v, idx) => Math.max(acc, v.consultationNumber || idx + 1),
+            0
+          );
+          nextConsultationNum = maxNum + 1;
+        }
+      }
+    } catch (e) {
+      console.error('Error computing consultationNumber:', e);
+    }
+
     const newVisit: IVisit = {
       _id: `vis-${Date.now()}`,
       visitId: visitUnique,
-      patientId: data.patientId || `CID-${Date.now()}`,
+      consultationNumber: data.consultationNumber || nextConsultationNum,
+      patientId,
       patientName: data.patientName || 'Patient',
-      patientPhone: data.patientPhone || '',
+      patientPhone,
       storeId: (data.storeId || 'NILA-TH').toUpperCase(),
       doctorId: data.doctorId || 'user-doc-1',
       doctorName: data.doctorName || 'Dr. Anitha Ramachandran',
       status: data.status || 'Waiting',
       caseNotes: data.caseNotes || '',
       prescriptionText: data.prescriptionText || '',
+      patientReview: data.patientReview || '',
       prescriptionImage: data.prescriptionImage || '',
+      clinicalImages: data.clinicalImages || [],
+      prescriptionHistory: [],
       isReadByDoctor: false,
       createdAt: new Date().toISOString(),
     };
@@ -2747,14 +2998,17 @@ class ClinicService {
     try {
       const db = await connectToDatabase();
       if (db) {
+        const isValidOid = mongoose.isValidObjectId ? mongoose.isValidObjectId(id) : false;
+        const query = isValidOid ? { $or: [{ _id: id }, { visitId: id }] } : { visitId: id };
         const doc = await (Visit as any).findOneAndUpdate(
-          { $or: [{ _id: id }, { visitId: id }] },
+          query,
           updates,
           { new: true }
         ).lean();
         if (doc) {
+          doc._id = doc._id?.toString();
           const idx = this.visits.findIndex(v => v._id === id || v.visitId === id);
-          if (idx !== -1) this.visits[idx] = { ...this.visits[idx], ...updates };
+          if (idx !== -1) this.visits[idx] = { ...this.visits[idx], ...doc };
           return doc as any;
         }
       }
@@ -3075,12 +3329,17 @@ class ClinicService {
           Cash: { amount: 0, count: 0 },
           Card: { amount: 0, count: 0 },
           UPI: { amount: 0, count: 0 },
+          EMI: { amount: 0, count: 0 },
         };
         (invFacets.byPaymentMode || []).forEach((pm: any) => {
-          const mode = pm._id || 'Cash';
-          if (paymentModeTotals[mode]) {
-            paymentModeTotals[mode] = { amount: pm.amount || 0, count: pm.count || 0 };
+          const rawMode = String(pm._id || 'Cash').trim();
+          const lower = rawMode.toLowerCase();
+          const mode = lower.includes('emi') ? 'EMI' : rawMode;
+          if (!paymentModeTotals[mode]) {
+            paymentModeTotals[mode] = { amount: 0, count: 0 };
           }
+          paymentModeTotals[mode].amount += pm.amount || 0;
+          paymentModeTotals[mode].count += pm.count || 0;
         });
 
         const staffCounts: Record<string, { name: string; billsProcessed: number; revenueCollected: number }> = {};
@@ -3398,6 +3657,10 @@ declare global {
 }
 
 const clinicService = global.globalClinicService || new ClinicService();
-if (process.env.NODE_ENV !== 'production') global.globalClinicService = clinicService;
+if (process.env.NODE_ENV !== 'production') {
+  // Re-bind prototype on HMR so newly added methods are immediately available on the cached singleton
+  Object.setPrototypeOf(clinicService, ClinicService.prototype);
+  global.globalClinicService = clinicService;
+}
 
 export default clinicService;

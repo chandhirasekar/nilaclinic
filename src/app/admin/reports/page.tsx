@@ -26,7 +26,16 @@ type ReportType = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7' | 'R8' | 'R9';
 export default function ReportsPage() {
   const { user, selectedStore, stores } = useClinic();
   const [activeReport, setActiveReport] = useState<ReportType>('R1');
-  const [dateRange, setDateRange] = useState<'today' | 'week' | 'month' | 'all'>('all');
+  const getLocalYMD = (d: Date = new Date()) => {
+    const pad = (n: number) => n.toString().padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+
+  const todayYMDInitial = getLocalYMD();
+  const [dateRange, setDateRange] = useState<'today' | 'week' | 'month' | 'all' | 'custom'>('all');
+  const [customFromDate, setCustomFromDate] = useState<string>(todayYMDInitial);
+  const [customToDate, setCustomToDate] = useState<string>(todayYMDInitial);
+  const [dateRangeError, setDateRangeError] = useState<string>('');
   const [reportData, setReportData] = useState<any[]>([]);
   const [summaryItems, setSummaryItems] = useState<{ label: string; value: string }[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -53,6 +62,23 @@ export default function ReportsPage() {
 
   // Load report data
   const loadReportData = async () => {
+    if (dateRange === 'custom') {
+      if (!customFromDate || !customToDate) {
+        setDateRangeError('Please select both From Date and To Date.');
+        setReportData([]);
+        setSummaryItems([]);
+        setIsLoading(false);
+        return;
+      }
+      if (customFromDate > customToDate) {
+        setDateRangeError('Invalid date range: From Date cannot be after To Date.');
+        setReportData([]);
+        setSummaryItems([]);
+        setIsLoading(false);
+        return;
+      }
+    }
+    setDateRangeError('');
     setIsLoading(true);
     try {
       const [invRes, apptRes, custRes, staffRes, pkgRes] = await Promise.all([
@@ -72,42 +98,41 @@ export default function ReportsPage() {
       ]);
 
       const today = new Date();
-      const todayStr = today.toISOString().split('T')[0];
+      const todayStr = getLocalYMD(today);
+      const weekStart = new Date(today);
+      weekStart.setDate(today.getDate() - 7);
+      const weekStartStr = getLocalYMD(weekStart);
+      const monthStart = new Date(today);
+      monthStart.setDate(today.getDate() - 30);
+      const monthStartStr = getLocalYMD(monthStart);
 
-      // Filter invoices & appointments by dateRange
-      const filteredInvoices = invoices.filter((inv: any) => {
-        if (dateRange === 'all') return true;
-        const invDate = inv.date || (inv.createdAt ? inv.createdAt.split('T')[0] : '');
-        if (dateRange === 'today') return invDate === todayStr;
-        if (dateRange === 'week') {
-          const d = new Date(invDate);
-          const diffDays = (today.getTime() - d.getTime()) / (1000 * 3600 * 24);
-          return diffDays >= 0 && diffDays <= 7;
+      const resolveLocalYMD = (dateStr?: string, createdStr?: string) => {
+        if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+          return dateStr.trim();
         }
-        if (dateRange === 'month') {
-          const d = new Date(invDate);
-          const diffDays = (today.getTime() - d.getTime()) / (1000 * 3600 * 24);
-          return diffDays >= 0 && diffDays <= 30;
-        }
-        return true;
-      });
+        if (!createdStr) return '';
+        const parsed = new Date(createdStr);
+        return isNaN(parsed.getTime()) ? '' : getLocalYMD(parsed);
+      };
 
-      const filteredAppts = appointments.filter((a: any) => {
+      const matchesSelectedRange = (dateStr?: string, createdStr?: string) => {
         if (dateRange === 'all') return true;
-        const aDate = a.date || '';
-        if (dateRange === 'today') return aDate === todayStr;
-        if (dateRange === 'week') {
-          const d = new Date(aDate);
-          const diffDays = (today.getTime() - d.getTime()) / (1000 * 3600 * 24);
-          return diffDays >= 0 && diffDays <= 7;
-        }
-        if (dateRange === 'month') {
-          const d = new Date(aDate);
-          const diffDays = (today.getTime() - d.getTime()) / (1000 * 3600 * 24);
-          return diffDays >= 0 && diffDays <= 30;
-        }
+        const itemYMD = resolveLocalYMD(dateStr, createdStr);
+        if (!itemYMD) return false;
+        if (dateRange === 'today') return itemYMD === todayStr;
+        if (dateRange === 'week') return itemYMD >= weekStartStr && itemYMD <= todayStr;
+        if (dateRange === 'month') return itemYMD >= monthStartStr && itemYMD <= todayStr;
+        if (dateRange === 'custom') return itemYMD >= customFromDate && itemYMD <= customToDate;
         return true;
-      });
+      };
+
+      // Filter invoices, appointments & customers (when custom/dated) in clinic local time zone
+      const filteredInvoices = invoices.filter((inv: any) => matchesSelectedRange(inv.date, inv.createdAt));
+      const filteredAppts = appointments.filter((a: any) => matchesSelectedRange(a.date, a.createdAt));
+      const filteredCustomers =
+        dateRange === 'custom'
+          ? customers.filter((c: any) => matchesSelectedRange(undefined, c.createdAt))
+          : customers;
 
       // Format report based on activeReport
       const formatINR = (n: number) => `₹${Math.round(n || 0).toLocaleString('en-IN')}`;
@@ -142,16 +167,22 @@ export default function ReportsPage() {
           let card = 0;
           let upi = 0;
           let neft = 0;
+          let emi = 0;
           (i.payments || []).forEach((p: any) => {
-            if (p.mode === 'Cash') cash += Number(p.amount) || 0;
-            else if (p.mode === 'Card') card += Number(p.amount) || 0;
-            else if (p.mode === 'UPI') upi += Number(p.amount) || 0;
-            else if (p.mode === 'NEFT') neft += Number(p.amount) || 0;
+            const m = String(p.mode || '');
+            if (m === 'Cash') cash += Number(p.amount) || 0;
+            else if (m === 'Card') card += Number(p.amount) || 0;
+            else if (m === 'UPI') upi += Number(p.amount) || 0;
+            else if (m === 'NEFT') neft += Number(p.amount) || 0;
+            else if (m.toLowerCase().includes('emi')) emi += Number(p.amount) || 0;
           });
           if (!i.payments || i.payments.length === 0) {
-            if (i.paymentMethod === 'Cash') cash = i.grandTotal;
-            else if (i.paymentMethod === 'Card') card = i.grandTotal;
-            else if (i.paymentMethod === 'UPI') upi = i.grandTotal;
+            const m = String(i.paymentMethod || '');
+            if (m === 'Cash') cash = i.grandTotal;
+            else if (m === 'Card') card = i.grandTotal;
+            else if (m === 'UPI') upi = i.grandTotal;
+            else if (m === 'NEFT') neft = i.grandTotal;
+            else if (m.toLowerCase().includes('emi')) emi = i.grandTotal;
           }
           return {
             invoiceNo: i.invoiceNo,
@@ -162,8 +193,9 @@ export default function ReportsPage() {
             card,
             upi,
             neft,
+            emi,
             changeGiven: i.changeAmount || 0,
-            netCollected: (cash + card + upi + neft) - (i.changeAmount || 0),
+            netCollected: (cash + card + upi + neft + emi) - (i.changeAmount || 0),
           };
         });
         setReportData(rows);
@@ -171,6 +203,7 @@ export default function ReportsPage() {
           { label: 'Cash Total', value: formatINR(rows.reduce((sum: number, r: any) => sum + r.cash, 0)) },
           { label: 'Card Total', value: formatINR(rows.reduce((sum: number, r: any) => sum + r.card, 0)) },
           { label: 'UPI Total', value: formatINR(rows.reduce((sum: number, r: any) => sum + r.upi, 0)) },
+          { label: 'EMI Total', value: formatINR(rows.reduce((sum: number, r: any) => sum + r.emi, 0)) },
           { label: 'Net Collected', value: formatINR(rows.reduce((sum: number, r: any) => sum + r.netCollected, 0)) },
         ]);
       } else if (activeReport === 'R3') {
@@ -273,7 +306,7 @@ export default function ReportsPage() {
         ]);
       } else if (activeReport === 'R6') {
         // Customer Report
-        const rows = customers.map((c: any) => ({
+        const rows = filteredCustomers.map((c: any) => ({
           customerId: c.customerId,
           name: c.name,
           mobile: c.mobile,
@@ -360,10 +393,14 @@ export default function ReportsPage() {
 
   useEffect(() => {
     loadReportData();
-  }, [selectedStore, activeReport, dateRange]);
+  }, [selectedStore, activeReport, dateRange, customFromDate, customToDate]);
 
   // Export to CSV Function
   const handleExportCSV = () => {
+    if (dateRangeError) {
+      alert(dateRangeError);
+      return;
+    }
     if (!canExport) {
       alert('Export permission is disabled for Staff by Clinic Administration.');
       return;
@@ -393,7 +430,8 @@ export default function ReportsPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `NilaClinic_${activeReport}_${selectedStore}_${Date.now()}.csv`);
+    const rangeSlug = dateRange === 'custom' ? `${customFromDate}_to_${customToDate}` : dateRange;
+    link.setAttribute('download', `NilaClinic_${activeReport}_${selectedStore}_${rangeSlug}_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -402,7 +440,7 @@ export default function ReportsPage() {
   // Report navigation titles
   const reportTitles: Record<ReportType, { title: string; subtitle: string; icon: any }> = {
     R1: { title: 'R1. Sales Summary Report', subtitle: 'Gross sales, discounts, taxes, and net revenue by store', icon: BarChart3 },
-    R2: { title: 'R2. Daily Collection / Day-end Cash-up', subtitle: 'Cash, Card, UPI, and NEFT collection breakdown with cash change', icon: CreditCard },
+    R2: { title: 'R2. Daily Collection / Day-end Cash-up', subtitle: 'Cash, Card, UPI, NEFT, and EMI collection breakdown with cash change', icon: CreditCard },
     R3: { title: 'R3. Service & Product Sales Analysis', subtitle: 'Itemized units sold and revenue per treatment and retail item', icon: Scissors },
     R4: { title: 'R4. Package Sales & Sittings Ledger', subtitle: 'Treatment package sales, sittings balances, and store availability', icon: Package },
     R5: { title: 'R5. Staff & Specialist Performance', subtitle: 'Consultations, treatments performed, tips, and sales attribution', icon: Stethoscope },
@@ -422,6 +460,7 @@ export default function ReportsPage() {
     'card',
     'upi',
     'neft',
+    'emi',
     'changeGiven',
     'netCollected',
     'revenue',
@@ -449,7 +488,7 @@ export default function ReportsPage() {
     loadMore: loadMoreReportRows,
     visibleCount: visibleReportCount,
     totalCount: totalReportCount,
-  } = useInfiniteSlice(reportData, 10, `${selectedStore}|${activeReport}|${dateRange}`);
+  } = useInfiniteSlice(reportData, 10, `${selectedStore}|${activeReport}|${dateRange}|${customFromDate}|${customToDate}`);
 
   const dateRangeLabel =
     dateRange === 'today'
@@ -458,6 +497,8 @@ export default function ReportsPage() {
       ? 'Last 7 Days'
       : dateRange === 'month'
       ? 'Last 30 Days'
+      : dateRange === 'custom'
+      ? `${customFromDate || '—'} to ${customToDate || '—'}`
       : 'All Time';
 
   return (
@@ -477,33 +518,59 @@ export default function ReportsPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-            <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-bold">
-              {(
-                [
-                  { id: 'today', label: 'Today' },
-                  { id: 'week', label: '7 Days' },
-                  { id: 'month', label: '30 Days' },
-                  { id: 'all', label: 'All Time' },
-                ] as const
-              ).map((dr) => (
-                <button
-                  key={dr.id}
-                  type="button"
-                  onClick={() => setDateRange(dr.id)}
-                  className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
-                    dateRange === dr.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {dr.label}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center justify-end gap-2.5 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-bold">
+                {(
+                  [
+                    { id: 'today', label: 'Today' },
+                    { id: 'week', label: '7 Days' },
+                    { id: 'month', label: '30 Days' },
+                    { id: 'all', label: 'All Time' },
+                    { id: 'custom', label: 'Custom Date' },
+                  ] as const
+                ).map((dr) => (
+                  <button
+                    key={dr.id}
+                    type="button"
+                    onClick={() => setDateRange(dr.id)}
+                    className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                      dateRange === dr.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {dr.label}
+                  </button>
+                ))}
+              </div>
+
+              {dateRange === 'custom' && (
+                <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-xl text-xs">
+                  <label className="flex items-center space-x-1.5 font-bold text-slate-600">
+                    <span>From:</span>
+                    <input
+                      type="date"
+                      value={customFromDate}
+                      onChange={(e) => setCustomFromDate(e.target.value)}
+                      className="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </label>
+                  <label className="flex items-center space-x-1.5 font-bold text-slate-600">
+                    <span>To:</span>
+                    <input
+                      type="date"
+                      value={customToDate}
+                      onChange={(e) => setCustomToDate(e.target.value)}
+                      className="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
 
             <button
               type="button"
               onClick={() => window.print()}
-              disabled={isLoading}
+              disabled={isLoading || Boolean(dateRangeError)}
               className="flex items-center space-x-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-sm font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
             >
               <Printer className="w-4 h-4" />
@@ -512,7 +579,7 @@ export default function ReportsPage() {
             <button
               type="button"
               onClick={handleExportCSV}
-              disabled={!canExport}
+              disabled={!canExport || Boolean(dateRangeError)}
               className="flex items-center space-x-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold transition shadow-xs disabled:opacity-50 cursor-pointer"
             >
               <Download className="w-4 h-4" />
@@ -559,8 +626,15 @@ export default function ReportsPage() {
             </div>
           </div>
 
+          {/* Date Range Validation Error */}
+          {dateRangeError && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
+              {dateRangeError}
+            </div>
+          )}
+
           {/* Summary Totals Strip */}
-          {summaryItems.length > 0 && (
+          {!dateRangeError && summaryItems.length > 0 && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {summaryItems.map((item) => (
                 <div key={item.label} className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
@@ -572,10 +646,16 @@ export default function ReportsPage() {
           )}
 
           {/* Data Table */}
-          {isLoading ? (
+          {dateRangeError ? (
+            <div className="py-10 text-center text-sm text-rose-600 font-semibold">
+              Please select a valid date range (From Date must be on or before To Date).
+            </div>
+          ) : isLoading ? (
             <div className="py-12 text-center text-sm text-slate-500">Loading report records...</div>
           ) : reportData.length === 0 ? (
-            <div className="py-12 text-center text-sm text-slate-500">No records found for this report scope.</div>
+            <div className="py-12 text-center text-sm text-slate-500">
+              No records found for this report scope ({dateRangeLabel}).
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm text-slate-700">

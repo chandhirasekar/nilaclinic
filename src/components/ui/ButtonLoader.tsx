@@ -25,7 +25,7 @@ export function ButtonLoader({
     >
       {isLoading ? (
         <span className="inline-flex items-center space-x-2">
-          <Loader2 className="w-4 h-4 animate-spin" />
+          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
           <span>{loadingText || children}</span>
         </span>
       ) : (

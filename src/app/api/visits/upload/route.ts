@@ -9,11 +9,13 @@ export async function POST(req: Request) {
     const contentType = req.headers.get('content-type') || '';
     let visitId = '';
     let dataUrl = '';
+    let label = '';
     let sizeBytes = 0;
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await req.formData();
       visitId = String(formData.get('visitId') || '').trim();
+      label = String(formData.get('label') || '').trim();
       const file = formData.get('file');
 
       if (!visitId) {
@@ -43,6 +45,7 @@ export async function POST(req: Request) {
       const body = await req.json();
       visitId = String(body.visitId || '').trim();
       dataUrl = String(body.prescriptionImage || '');
+      label = String(body.label || '').trim();
       if (!visitId) {
         return NextResponse.json({ success: false, message: 'Visit ID is required' }, { status: 400 });
       }
@@ -61,7 +64,30 @@ export async function POST(req: Request) {
       }
     }
 
-    const updated = await clinicService.updateVisit(visitId, { prescriptionImage: dataUrl });
+    const existingVisit = await clinicService.getVisitById(visitId);
+    if (!existingVisit) {
+      return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
+    }
+
+    const existingImages =
+      existingVisit.clinicalImages && existingVisit.clinicalImages.length > 0
+        ? [...existingVisit.clinicalImages]
+        : existingVisit.prescriptionImage
+        ? [{ url: existingVisit.prescriptionImage, uploadedAt: existingVisit.consultedAt || existingVisit.createdAt }]
+        : [];
+
+    const newImageEntry = {
+      url: dataUrl,
+      uploadedAt: new Date().toISOString(),
+      ...(label ? { label } : {}),
+    };
+    const nextClinicalImages = [...existingImages, newImageEntry];
+
+    const updated = await clinicService.updateVisit(visitId, {
+      prescriptionImage: nextClinicalImages[0]?.url || dataUrl,
+      clinicalImages: nextClinicalImages,
+    });
+
     if (!updated) {
       return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
     }
@@ -69,6 +95,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       prescriptionImage: dataUrl,
+      clinicalImages: nextClinicalImages,
       sizeBytes,
       message: 'Prescription image uploaded successfully',
     });
@@ -81,16 +108,43 @@ export async function DELETE(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const visitId = searchParams.get('visitId');
+    const indexParam = searchParams.get('index');
+
     if (!visitId) {
       return NextResponse.json({ success: false, message: 'Visit ID is required' }, { status: 400 });
     }
-    const updated = await clinicService.updateVisit(visitId, { prescriptionImage: '' });
+
+    const existingVisit = await clinicService.getVisitById(visitId);
+    if (!existingVisit) {
+      return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
+    }
+
+    let nextImages: { url: string; uploadedAt: string; label?: string }[] = [];
+    if (indexParam !== null && indexParam !== undefined && indexParam !== '') {
+      const idx = Number(indexParam);
+      const current =
+        existingVisit.clinicalImages && existingVisit.clinicalImages.length > 0
+          ? [...existingVisit.clinicalImages]
+          : existingVisit.prescriptionImage
+          ? [{ url: existingVisit.prescriptionImage, uploadedAt: existingVisit.createdAt }]
+          : [];
+      nextImages = current.filter((_, i) => i !== idx);
+    }
+
+    const updated = await clinicService.updateVisit(visitId, {
+      prescriptionImage: nextImages[0]?.url || '',
+      clinicalImages: nextImages,
+    });
     if (!updated) {
       return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
     }
-    return NextResponse.json({ success: true, message: 'Prescription image removed' });
+    return NextResponse.json({
+      success: true,
+      clinicalImages: nextImages,
+      prescriptionImage: nextImages[0]?.url || '',
+      message: 'Prescription image removed',
+    });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
   }
 }
-

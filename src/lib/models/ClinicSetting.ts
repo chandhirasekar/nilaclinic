@@ -13,7 +13,7 @@ const ClinicSettingSchema: Schema = new Schema({
   billFooter: { type: String, default: 'Thank you for choosing Nila Clinic! We care for your skin and hair.' },
   printSize: { type: String, enum: ['80mm', 'A4'], default: '80mm' },
   gstOnBills: { type: Boolean, default: false }, // default false in BRD v3.0
-  maxStaffDiscountPercent: { type: Number, default: 10 },
+  maxStaffDiscountPercent: { type: Number, default: 100 },
   staffCanEditPrice: { type: Boolean, default: false },
   backDatedBillingRoles: { type: [String], default: ['admin'] },
   slotInterval: { type: Number, default: 15 },

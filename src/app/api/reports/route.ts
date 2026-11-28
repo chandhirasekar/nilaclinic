@@ -112,22 +112,33 @@ export async function GET(req: Request) {
     const pendingPayments = unpaidInvoices.reduce((sum, i) => sum + (i.grandTotal || 0), 0);
 
     // 1. Payment Modes Breakdown
+    const normalizePaymentMode = (rawMode?: string): string => {
+      const mode = (rawMode || 'Cash').trim();
+      const lower = mode.toLowerCase();
+      if (lower === 'cash') return 'Cash';
+      if (lower.includes('upi')) return 'UPI';
+      if (lower.includes('card')) return 'Card';
+      if (lower.includes('emi')) return 'EMI';
+      return mode;
+    };
+
     const paymentModeTotals: Record<string, { amount: number; count: number }> = {
       Cash: { amount: 0, count: 0 },
       Card: { amount: 0, count: 0 },
       UPI: { amount: 0, count: 0 },
+      EMI: { amount: 0, count: 0 },
     };
 
     paidInvoices.forEach(inv => {
       if (inv.payments && inv.payments.length > 0) {
         inv.payments.forEach(p => {
-          const mode = (p.mode || 'Cash') as 'Cash' | 'Card' | 'UPI';
+          const mode = normalizePaymentMode(p.mode);
           if (!paymentModeTotals[mode]) paymentModeTotals[mode] = { amount: 0, count: 0 };
           paymentModeTotals[mode].amount += p.amount || 0;
           paymentModeTotals[mode].count += 1;
         });
       } else {
-        const mode = (inv.paymentMethod || 'Cash') as 'Cash' | 'Card' | 'UPI';
+        const mode = normalizePaymentMode(inv.paymentMethod);
         if (paymentModeTotals[mode]) {
           paymentModeTotals[mode].amount += inv.grandTotal || 0;
           paymentModeTotals[mode].count += 1;
@@ -141,6 +152,7 @@ export async function GET(req: Request) {
       { name: 'Cash', value: paymentModeTotals['Cash']?.amount || 0, count: paymentModeTotals['Cash']?.count || 0, color: '#10b981' },
       { name: 'UPI / QR', value: paymentModeTotals['UPI']?.amount || 0, count: paymentModeTotals['UPI']?.count || 0, color: '#6366f1' },
       { name: 'Credit/Debit Card', value: paymentModeTotals['Card']?.amount || 0, count: paymentModeTotals['Card']?.count || 0, color: '#0ea5e9' },
+      { name: 'EMI', value: paymentModeTotals['EMI']?.amount || 0, count: paymentModeTotals['EMI']?.count || 0, color: '#f59e0b' },
     ];
 
     // 2. Revenue Stream Category Breakdown: Services vs Products vs Packages
@@ -396,13 +408,13 @@ export async function GET(req: Request) {
         : { hour: '—', appointments: 0 };
 
     // 7. Real Sales & Revenue Trajectory Trend (Zero when no paid bills exist)
-    let salesTrend: Array<{ day: string; revenue: number; bills: number; cash: number; upi: number; card: number }> = [];
+    let salesTrend: Array<{ day: string; revenue: number; bills: number; cash: number; upi: number; card: number; emi: number }> = [];
 
     if (dateRange === 'today' || dateRange === 'yesterday' || (customDate && !startDateParam)) {
       const buckets = ['09:00', '11:00', '13:00', '15:00', '17:00', '19:00'];
-      const bucketMap: Record<string, { day: string; revenue: number; bills: number; cash: number; upi: number; card: number }> = {};
+      const bucketMap: Record<string, { day: string; revenue: number; bills: number; cash: number; upi: number; card: number; emi: number }> = {};
       buckets.forEach(b => {
-        bucketMap[b] = { day: b, revenue: 0, bills: 0, cash: 0, upi: 0, card: 0 };
+        bucketMap[b] = { day: b, revenue: 0, bills: 0, cash: 0, upi: 0, card: 0, emi: 0 };
       });
 
       paidInvoices.forEach(inv => {
@@ -414,14 +426,18 @@ export async function GET(req: Request) {
         bucketMap[bKey].bills += 1;
         if (inv.payments && inv.payments.length > 0) {
           inv.payments.forEach(p => {
-            if (p.mode === 'Cash') bucketMap[bKey].cash += p.amount || 0;
-            else if (p.mode === 'UPI') bucketMap[bKey].upi += p.amount || 0;
-            else if (p.mode === 'Card') bucketMap[bKey].card += p.amount || 0;
+            const norm = normalizePaymentMode(p.mode);
+            if (norm === 'Cash') bucketMap[bKey].cash += p.amount || 0;
+            else if (norm === 'UPI') bucketMap[bKey].upi += p.amount || 0;
+            else if (norm === 'Card') bucketMap[bKey].card += p.amount || 0;
+            else if (norm === 'EMI') bucketMap[bKey].emi += p.amount || 0;
           });
         } else {
-          if (inv.paymentMethod === 'Cash') bucketMap[bKey].cash += inv.grandTotal || 0;
-          else if (inv.paymentMethod === 'UPI') bucketMap[bKey].upi += inv.grandTotal || 0;
-          else if (inv.paymentMethod === 'Card') bucketMap[bKey].card += inv.grandTotal || 0;
+          const norm = normalizePaymentMode(inv.paymentMethod);
+          if (norm === 'Cash') bucketMap[bKey].cash += inv.grandTotal || 0;
+          else if (norm === 'UPI') bucketMap[bKey].upi += inv.grandTotal || 0;
+          else if (norm === 'Card') bucketMap[bKey].card += inv.grandTotal || 0;
+          else if (norm === 'EMI') bucketMap[bKey].emi += inv.grandTotal || 0;
         }
       });
 
@@ -429,9 +445,9 @@ export async function GET(req: Request) {
     } else {
       const daysOrder = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
       const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-      const dayMap: Record<string, { day: string; revenue: number; bills: number; cash: number; upi: number; card: number }> = {};
+      const dayMap: Record<string, { day: string; revenue: number; bills: number; cash: number; upi: number; card: number; emi: number }> = {};
       daysOrder.forEach(d => {
-        dayMap[d] = { day: d, revenue: 0, bills: 0, cash: 0, upi: 0, card: 0 };
+        dayMap[d] = { day: d, revenue: 0, bills: 0, cash: 0, upi: 0, card: 0, emi: 0 };
       });
 
       paidInvoices.forEach(inv => {
@@ -442,14 +458,18 @@ export async function GET(req: Request) {
         dayMap[dayLabel].bills += 1;
         if (inv.payments && inv.payments.length > 0) {
           inv.payments.forEach(p => {
-            if (p.mode === 'Cash') dayMap[dayLabel].cash += p.amount || 0;
-            else if (p.mode === 'UPI') dayMap[dayLabel].upi += p.amount || 0;
-            else if (p.mode === 'Card') dayMap[dayLabel].card += p.amount || 0;
+            const norm = normalizePaymentMode(p.mode);
+            if (norm === 'Cash') dayMap[dayLabel].cash += p.amount || 0;
+            else if (norm === 'UPI') dayMap[dayLabel].upi += p.amount || 0;
+            else if (norm === 'Card') dayMap[dayLabel].card += p.amount || 0;
+            else if (norm === 'EMI') dayMap[dayLabel].emi += p.amount || 0;
           });
         } else {
-          if (inv.paymentMethod === 'Cash') dayMap[dayLabel].cash += inv.grandTotal || 0;
-          else if (inv.paymentMethod === 'UPI') dayMap[dayLabel].upi += inv.grandTotal || 0;
-          else if (inv.paymentMethod === 'Card') dayMap[dayLabel].card += inv.grandTotal || 0;
+          const norm = normalizePaymentMode(inv.paymentMethod);
+          if (norm === 'Cash') dayMap[dayLabel].cash += inv.grandTotal || 0;
+          else if (norm === 'UPI') dayMap[dayLabel].upi += inv.grandTotal || 0;
+          else if (norm === 'Card') dayMap[dayLabel].card += inv.grandTotal || 0;
+          else if (norm === 'EMI') dayMap[dayLabel].emi += inv.grandTotal || 0;
         }
       });
 

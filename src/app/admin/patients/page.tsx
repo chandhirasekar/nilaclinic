@@ -42,12 +42,20 @@ export default function PatientEntryAndQueuePage() {
   const [showRegModal, setShowRegModal] = useState(false);
   const [regStore, setRegStore] = useState('');
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
-  const [regForm, setRegForm] = useState({
+  const [regForm, setRegForm] = useState<{
+    name: string;
+    phone: string;
+    email: string;
+    gender: 'Female' | 'Male' | 'Other';
+    age: number | '';
+    address: string;
+    notes: string;
+  }>({
     name: '',
     phone: '',
     email: '',
-    gender: 'Female' as 'Female' | 'Male' | 'Other',
-    age: 26,
+    gender: 'Female',
+    age: '',
     address: '',
     notes: '',
   });
@@ -175,13 +183,14 @@ export default function PatientEntryAndQueuePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...regForm,
+          age: regForm.age === '' ? undefined : Number(regForm.age),
           storeId: targetStore,
         }),
       });
       const data = await res.json();
       if (data.success) {
         setShowRegModal(false);
-        setRegForm({ name: '', phone: '', email: '', gender: 'Female', age: 26, address: '', notes: '' });
+        setRegForm({ name: '', phone: '', email: '', gender: 'Female', age: '', address: '', notes: '' });
         setDuplicateWarning(null);
         await loadData();
 
@@ -701,8 +710,16 @@ export default function PatientEntryAndQueuePage() {
                   <label className="block font-semibold text-slate-700 mb-1">Age</label>
                   <input
                     type="number"
+                    min={0}
+                    max={120}
+                    placeholder="Enter age"
                     value={regForm.age}
-                    onChange={(e) => setRegForm({ ...regForm, age: Number(e.target.value) })}
+                    onChange={(e) =>
+                      setRegForm({
+                        ...regForm,
+                        age: e.target.value === '' ? '' : Math.max(0, Number(e.target.value)),
+                      })
+                    }
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>

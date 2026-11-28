@@ -1,5 +1,14 @@
 import { NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import clinicService from '@/lib/clinicService';
+
+function revalidatePublicDoctorPages() {
+  try {
+    revalidatePath('/');
+    revalidatePath('/about');
+    revalidatePath('/book');
+  } catch {}
+}
 
 export async function GET(req: Request) {
   try {
@@ -25,6 +34,7 @@ export async function POST(req: Request) {
     }
 
     const newStaff = await clinicService.createStaff(body);
+    revalidatePublicDoctorPages();
     return NextResponse.json({ success: true, data: newStaff });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
@@ -46,6 +56,7 @@ export async function PUT(req: Request) {
       return NextResponse.json({ success: false, message: 'Staff member not found' }, { status: 404 });
     }
 
+    revalidatePublicDoctorPages();
     return NextResponse.json({ success: true, data: updated });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
@@ -62,6 +73,7 @@ export async function DELETE(req: Request) {
     }
 
     await clinicService.deleteStaff(id);
+    revalidatePublicDoctorPages();
     return NextResponse.json({ success: true, message: 'Staff member deleted successfully' });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 400 });

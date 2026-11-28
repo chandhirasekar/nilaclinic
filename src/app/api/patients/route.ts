@@ -64,7 +64,7 @@ export async function POST(req: Request) {
       phone,
       storeId: storeId || 'NILA-TH',
       gender: gender || 'Female',
-      age: age ? Number(age) : undefined,
+      age: age !== undefined && age !== null && age !== '' ? Number(age) : undefined,
       email,
       address,
       notes,

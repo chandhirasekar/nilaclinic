@@ -5,6 +5,7 @@ export interface IVisitDocument extends Omit<IVisit, '_id'>, Document {}
 
 const VisitSchema: Schema = new Schema({
   visitId: { type: String, required: true, unique: true },
+  consultationNumber: { type: Number, index: true },
   patientId: { type: String, required: true, index: true },
   patientName: { type: String, required: true },
   patientPhone: { type: String, required: true },
@@ -14,7 +15,34 @@ const VisitSchema: Schema = new Schema({
   status: { type: String, enum: ['Waiting', 'In consultation', 'Done'], default: 'Waiting', index: true },
   caseNotes: { type: String },
   prescriptionText: { type: String },
+  patientReview: { type: String, default: '' },
   prescriptionImage: { type: String },
+  clinicalImages: {
+    type: [
+      {
+        url: { type: String, required: true },
+        uploadedAt: { type: String, required: true },
+        label: { type: String },
+      },
+    ],
+    default: [],
+  },
+  prescriptionHistory: {
+    type: [
+      {
+        previousPrescriptionText: { type: String },
+        previousCaseNotes: { type: String },
+        previousPatientReview: { type: String },
+        editedBy: { type: String },
+        editedByRole: { type: String },
+        editedAt: { type: String },
+        changedFields: { type: [String], default: [] },
+      },
+    ],
+    default: [],
+  },
+  lastEditedBy: { type: String },
+  lastEditedAt: { type: String },
   isReadByDoctor: { type: Boolean, default: false },
   billId: { type: String },
   createdAt: { type: Date, default: Date.now },

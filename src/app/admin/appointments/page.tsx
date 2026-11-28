@@ -31,6 +31,7 @@ import Link from 'next/link';
 import AppointmentDetailModal, { calculateEndTime } from '@/components/admin/AppointmentDetailModal';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 function AppointmentsCalendarContent() {
   const { user, selectedStore, stores } = useClinic();
@@ -80,7 +81,9 @@ function AppointmentsCalendarContent() {
   const [conflictWarning, setConflictWarning] = useState<string | null>(null);
   const [isBooking, setIsBooking] = useState(false);
 
-  // Cancellation Modal
+  // Cancellation Modal & Row Check-in states
+  const [checkingInId, setCheckingInId] = useState<string | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [cancellingAppt, setCancellingAppt] = useState<IAppointment | null>(null);
   const [cancelReason, setCancelReason] = useState<string>('');
 
@@ -346,6 +349,8 @@ function AppointmentsCalendarContent() {
 
   // Check-in (Arrived) Action (FR-62)
   const handleCheckIn = async (appointmentId: string) => {
+    if (checkingInId) return;
+    setCheckingInId(appointmentId);
     try {
       const res = await fetch('/api/appointments', {
         method: 'PUT',
@@ -357,24 +362,27 @@ function AppointmentsCalendarContent() {
       });
       const data = await res.json();
       if (data.success) {
-        loadAppointmentsAndMasters();
+        await loadAppointmentsAndMasters();
       } else {
         alert(data.message || 'Check-in failed');
       }
     } catch (e) {
       alert('Error updating appointment status');
+    } finally {
+      setCheckingInId(null);
     }
   };
 
   // Cancel Appointment Action (FR-63)
   const handleCancelAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cancellingAppt) return;
+    if (!cancellingAppt || isCancelling) return;
     if (!cancelReason.trim()) {
       alert('Cancellation reason is required.');
       return;
     }
 
+    setIsCancelling(true);
     try {
       const res = await fetch('/api/appointments', {
         method: 'PUT',
@@ -389,12 +397,14 @@ function AppointmentsCalendarContent() {
       if (data.success) {
         setCancellingAppt(null);
         setCancelReason('');
-        loadAppointmentsAndMasters();
+        await loadAppointmentsAndMasters();
       } else {
         alert(data.message || 'Cancellation failed');
       }
     } catch (e) {
       alert('Error cancelling appointment');
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -824,17 +834,19 @@ function AppointmentsCalendarContent() {
                                         <span>Details →</span>
                                       </button>
                                       {appt.status === 'Booked' && (
-                                        <button
+                                        <ButtonLoader
                                           type="button"
+                                          isLoading={checkingInId === (appt._id || appt.appointmentId)}
+                                          loadingText="Updating..."
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             handleCheckIn(appt._id || appt.appointmentId!);
                                           }}
-                                          className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded font-bold shadow-2xs transition cursor-pointer"
+                                          className="px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded font-bold shadow-2xs cursor-pointer"
                                           title="Check in patient as Arrived"
                                         >
                                           Mark Arrived
-                                        </button>
+                                        </ButtonLoader>
                                       )}
                                       <Link
                                         href={`/admin/pos?mobile=${encodeURIComponent(appt.customerPhone)}&customerId=${encodeURIComponent(appt.customerId || '')}&serviceName=${encodeURIComponent(appt.serviceName)}&amount=${appt.amount || 0}`}
@@ -971,13 +983,16 @@ function AppointmentsCalendarContent() {
                       </button>
 
                       {appt.status === 'Booked' && (
-                        <button
+                        <ButtonLoader
+                          type="button"
+                          isLoading={checkingInId === (appt._id || appt.appointmentId)}
+                          loadingText="Updating..."
                           onClick={() => handleCheckIn(appt._id || appt.appointmentId!)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs transition-all flex items-center space-x-1"
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs space-x-1 cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Mark Arrived</span>
-                        </button>
+                        </ButtonLoader>
                       )}
 
                       {appt.status === 'Arrived' && (
@@ -1071,12 +1086,15 @@ function AppointmentsCalendarContent() {
                     </button>
 
                     {appt.status === 'Booked' && (
-                      <button
+                      <ButtonLoader
+                        type="button"
+                        isLoading={checkingInId === (appt._id || appt.appointmentId)}
+                        loadingText="Updating..."
                         onClick={() => handleCheckIn(appt._id || appt.appointmentId!)}
                         className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-semibold shadow-xs cursor-pointer"
                       >
                         Mark Arrived
-                      </button>
+                      </ButtonLoader>
                     )}
 
                     {appt.status !== 'Cancelled' && (
@@ -1150,14 +1168,15 @@ function AppointmentsCalendarContent() {
                   >
                     Change Slot
                   </button>
-                  <button
+                  <ButtonLoader
                     type="button"
-                    disabled={isBooking}
+                    isLoading={isBooking}
+                    loadingText="Overriding..."
                     onClick={() => handleSaveAppointment(true)}
-                    className="px-3 py-1 bg-amber-600 text-white rounded font-bold hover:bg-amber-700 disabled:opacity-50"
+                    className="px-3 py-1 bg-amber-600 text-white rounded font-bold hover:bg-amber-700 cursor-pointer"
                   >
-                    {isBooking ? 'Overriding...' : 'Proceed Anyway (Override)'}
-                  </button>
+                    Proceed Anyway (Override)
+                  </ButtonLoader>
                 </div>
               </div>
             )}
@@ -1526,12 +1545,14 @@ function AppointmentsCalendarContent() {
                 >
                   Keep Appointment
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold shadow-xs"
+                  isLoading={isCancelling}
+                  loadingText="Cancelling..."
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold shadow-xs cursor-pointer"
                 >
                   Confirm Cancellation
-                </button>
+                </ButtonLoader>
               </div>
             </form>
           </div>

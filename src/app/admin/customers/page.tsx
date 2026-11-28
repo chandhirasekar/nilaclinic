@@ -6,6 +6,7 @@ import { ICustomer } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useDebounce } from '@/hooks/useDebounce';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function CustomersCRMPage() {
   const { selectedStore, user } = useClinic();
@@ -20,6 +21,7 @@ export default function CustomersCRMPage() {
   const [showAllStores, setShowAllStores] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [duplicateError, setDuplicateError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [newCustomer, setNewCustomer] = useState({
     name: '',
@@ -66,7 +68,9 @@ export default function CustomersCRMPage() {
 
   const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setDuplicateError('');
+    setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/customers', {
@@ -97,6 +101,8 @@ export default function CustomersCRMPage() {
       }
     } catch (err) {
       setDuplicateError('Failed to register customer');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -334,12 +340,14 @@ export default function CustomersCRMPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow-xs"
+                  isLoading={isSubmitting}
+                  loadingText="Saving Client..."
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow-xs cursor-pointer"
                 >
                   Save & Select Client
-                </button>
+                </ButtonLoader>
               </div>
             </form>
           </div>

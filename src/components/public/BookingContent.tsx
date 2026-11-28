@@ -16,6 +16,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { PublicBranch } from '@/lib/publicData';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 interface BookingContentProps {
   initialBranches: PublicBranch[];
@@ -449,16 +450,15 @@ export default function BookingContent({ initialBranches }: BookingContentProps)
 
                 {/* Submit CTA */}
                 <div className="pt-4 border-t border-slate-200">
-                  <button
+                  <ButtonLoader
                     type="submit"
-                    disabled={isSubmitting}
-                    className="w-full py-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider rounded-xl transition-all shadow-lg shadow-emerald-600/25 flex items-center justify-center space-x-2 cursor-pointer"
+                    isLoading={isSubmitting}
+                    loadingText="Confirming Appointment..."
+                    className="w-full py-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-emerald-600/25 space-x-2 cursor-pointer"
                   >
                     <Calendar className="w-4 h-4" />
-                    <span>
-                      {isSubmitting ? 'Confirming Appointment...' : 'Confirm In-Clinic Appointment'}
-                    </span>
-                  </button>
+                    <span>Confirm In-Clinic Appointment</span>
+                  </ButtonLoader>
                 </div>
               </form>
             </div>

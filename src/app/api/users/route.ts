@@ -1,5 +1,14 @@
 import { NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import clinicService from '@/lib/clinicService';
+
+function revalidatePublicDoctorPages() {
+  try {
+    revalidatePath('/');
+    revalidatePath('/about');
+    revalidatePath('/book');
+  } catch {}
+}
 
 export async function GET(req: Request) {
   try {
@@ -41,6 +50,9 @@ export async function GET(req: Request) {
         if (ds.isActive === false) {
           users[matchedIdx].isActive = false;
         }
+        if (users[matchedIdx].isFavorite === undefined && ds.isFavorite !== undefined) {
+          users[matchedIdx].isFavorite = Boolean(ds.isFavorite);
+        }
       } else {
         const cleanSlug = dsName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'staff';
         const roleAssigned = ds.designation === 'Doctor' ? 'doctor' : (ds.loginRole?.toLowerCase() === 'admin' ? 'admin' : 'staff');
@@ -54,8 +66,11 @@ export async function GET(req: Request) {
           image: ds.image || '',
           assignedStoreIds: ds.stores || (storeCode && storeCode !== 'ALL' ? [storeCode] : ['NILA-TH']),
           primaryStoreId: ds.stores?.[0] || (storeCode && storeCode !== 'ALL' ? storeCode : 'NILA-TH'),
+          isFavorite: Boolean(ds.isFavorite),
           isActive: ds.isActive !== false,
           specialization: ds.designation === 'Doctor' ? 'Consulting Doctor' : undefined,
+          createdAt: ds.createdAt,
+          updatedAt: ds.updatedAt,
         } as any);
       }
     }
@@ -78,7 +93,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { email, name, role, assignedStoreIds, phone, specialization, password, image, qualification, experience, regNo, focus } = body;
+    const { email, name, role, assignedStoreIds, phone, specialization, password, image, qualification, experience, regNo, focus, isFavorite } = body;
 
     if (!email || !name || !role) {
       return NextResponse.json({
@@ -108,10 +123,12 @@ export async function POST(req: Request) {
       experience,
       regNo,
       focus,
+      isFavorite: Boolean(isFavorite),
       password: password || 'Clinic@123',
       isActive: true,
     });
 
+    revalidatePublicDoctorPages();
     const { password: _, ...safeUser } = newUser;
     return NextResponse.json({ success: true, data: safeUser });
   } catch (err: any) {
@@ -138,10 +155,40 @@ export async function PUT(req: Request) {
       return NextResponse.json({ success: false, message: 'User not found' }, { status: 404 });
     }
 
+    revalidatePublicDoctorPages();
     const { password: _, ...safeUser } = updated;
     return NextResponse.json({ success: true, data: safeUser });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+    const requesterRole = req.headers.get('x-user-role') || searchParams.get('requesterRole') || '';
+
+    if (requesterRole && requesterRole.toLowerCase() !== 'admin') {
+      return NextResponse.json(
+        { success: false, message: 'Unauthorized: Only Administrators can delete users.' },
+        { status: 403 }
+      );
+    }
+
+    if (!id) {
+      return NextResponse.json({ success: false, message: 'User ID is required' }, { status: 400 });
+    }
+
+    const result = await clinicService.deleteUser(id);
+    revalidatePublicDoctorPages();
+    return NextResponse.json({
+      success: true,
+      message: `${result.name || 'User'} deleted successfully. Historical clinical records preserved.`,
+    });
+  } catch (err: any) {
+    const status = err.message === 'User not found' ? 404 : 400;
+    return NextResponse.json({ success: false, message: err.message }, { status });
   }
 }
 

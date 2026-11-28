@@ -28,6 +28,9 @@ export default async function HomePage() {
     getPublicTreatments(),
   ]);
 
+  // Show only top 3 specialists on Home page (favorites first, fallback to recently updated)
+  const homeDoctors = doctors.slice(0, 3);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 font-sans selection:bg-emerald-600 selection:text-white flex flex-col">
       <Navbar branches={clinicBranches} />
@@ -145,7 +148,7 @@ export default async function HomePage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {doctors.map((doc) => (
+              {homeDoctors.map((doc) => (
                 <div
                   key={doc.name}
                   className="bg-slate-50 rounded-lg border border-slate-200 overflow-hidden flex flex-col justify-between hover:border-emerald-300 transition-all shadow-xs"

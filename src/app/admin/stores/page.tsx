@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Building2, Plus, Edit2, CheckCircle2, XCircle, Phone, MapPin, Mail, ShieldAlert, Clock } from 'lucide-react';
+import { Building2, Plus, Edit2, CheckCircle2, XCircle, Phone, MapPin, Mail, ShieldAlert, Clock, Loader2 } from 'lucide-react';
 import { IStore } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function StoreMasterPage() {
   const { stores, refreshStores, user, selectedStore, setSelectedStore } = useClinic();
@@ -27,6 +28,8 @@ export default function StoreMasterPage() {
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [togglingStoreCode, setTogglingStoreCode] = useState<string | null>(null);
 
   const {
     visibleItems: visibleStores,
@@ -88,8 +91,10 @@ export default function StoreMasterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError('');
     setSuccess('');
+    setIsSubmitting(true);
 
     const payload = {
       code: formData.code.toUpperCase().trim(),
@@ -138,10 +143,14 @@ export default function StoreMasterPage() {
       }
     } catch (err: any) {
       setError(err.message || 'An error occurred');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const toggleStoreStatus = async (st: IStore) => {
+    if (togglingStoreCode) return;
+    setTogglingStoreCode(st.code);
     try {
       const res = await fetch('/api/stores', {
         method: 'PUT',
@@ -157,6 +166,8 @@ export default function StoreMasterPage() {
       }
     } catch (err) {
       alert('Error updating store status');
+    } finally {
+      setTogglingStoreCode(null);
     }
   };
 
@@ -331,15 +342,22 @@ export default function StoreMasterPage() {
                     <Edit2 className="w-4 h-4" />
                   </button>
                   <button
+                    disabled={togglingStoreCode === st.code}
                     onClick={() => toggleStoreStatus(st)}
-                    className={`p-2 rounded-xl transition-colors border border-transparent cursor-pointer ${
+                    className={`p-2 rounded-xl transition-colors border border-transparent cursor-pointer disabled:opacity-50 ${
                       st.isActive
                         ? 'text-rose-500 hover:bg-rose-50 hover:border-rose-200'
                         : 'text-emerald-600 hover:bg-emerald-50 hover:border-emerald-200'
                     }`}
                     title={st.isActive ? 'Disable Branch' : 'Enable Branch'}
                   >
-                    {st.isActive ? <XCircle className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+                    {togglingStoreCode === st.code ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : st.isActive ? (
+                      <XCircle className="w-4 h-4" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
                   </button>
                 </div>
               </div>
@@ -491,12 +509,14 @@ export default function StoreMasterPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs text-sm"
+                  isLoading={isSubmitting}
+                  loadingText={editingStore ? 'Saving Store...' : 'Creating Store...'}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs text-sm cursor-pointer"
                 >
                   {editingStore ? 'Save Store' : 'Create Store'}
-                </button>
+                </ButtonLoader>
               </div>
             </form>
           </div>

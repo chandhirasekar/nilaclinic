@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import clinicService from '@/lib/clinicService';
+import { getStoreAliases } from '@/lib/storeHelpers';
 
 export async function GET(req: Request) {
   try {
@@ -7,9 +8,36 @@ export async function GET(req: Request) {
     const storeCode = searchParams.get('storeCode') || undefined;
     const doctorId = searchParams.get('doctorId') || undefined;
     const status = searchParams.get('status') || undefined;
+    const patientId = searchParams.get('patientId') || undefined;
+    const patientPhone = searchParams.get('patientPhone') || undefined;
     const unreadOnly = searchParams.get('unread') === 'true';
 
     let visits = await clinicService.getVisits(storeCode, doctorId, status);
+
+    if (patientId || patientPhone) {
+      visits = visits.filter(
+        v =>
+          (patientId && v.patientId === patientId) ||
+          (patientPhone && v.patientPhone && v.patientPhone === patientPhone)
+      );
+      // Sort chronologically and ensure deterministic sequential consultationNumber (1, 2, 3...)
+      visits.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      let seq = 0;
+      visits = visits.map((v) => {
+        seq = Math.max(seq + 1, typeof v.consultationNumber === 'number' ? v.consultationNumber : seq + 1);
+        const images =
+          v.clinicalImages && v.clinicalImages.length > 0
+            ? v.clinicalImages
+            : v.prescriptionImage
+            ? [{ url: v.prescriptionImage, uploadedAt: v.consultedAt || v.createdAt }]
+            : [];
+        return {
+          ...v,
+          consultationNumber: typeof v.consultationNumber === 'number' ? v.consultationNumber : seq,
+          clinicalImages: images,
+        };
+      });
+    }
 
     if (unreadOnly) {
       visits = visits.filter(v => !v.isReadByDoctor);
@@ -196,22 +224,85 @@ export async function POST(req: Request) {
 export async function PUT(req: Request) {
   try {
     const body = await req.json();
-    const { visitId, status, caseNotes, prescriptionText, prescriptionImage, consultationFee, doctorId, doctorName } = body;
+    const {
+      visitId,
+      status,
+      caseNotes,
+      prescriptionText,
+      patientReview,
+      prescriptionImage,
+      clinicalImages,
+      doctorId,
+      doctorName,
+      action,
+      editorName,
+      editorRole,
+      editorStoreIds,
+    } = body;
 
     if (!visitId) {
       return NextResponse.json({ success: false, message: 'Visit ID is required' }, { status: 400 });
     }
 
+    const existingVisit = await clinicService.getVisitById(visitId);
+    if (!existingVisit) {
+      return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
+    }
+
+    const isEditingClinicalFields =
+      caseNotes !== undefined ||
+      prescriptionText !== undefined ||
+      patientReview !== undefined ||
+      prescriptionImage !== undefined ||
+      clinicalImages !== undefined ||
+      action === 'edit-prescription';
+
+    // CR-03: Enforce Doctor/Admin authorization & branch scope when editing completed prescriptions
+    if (existingVisit.status === 'Done' && isEditingClinicalFields) {
+      const role = String(editorRole || req.headers.get('x-user-role') || '').toLowerCase();
+      if (role !== 'doctor' && role !== 'admin') {
+        return NextResponse.json(
+          {
+            success: false,
+            message: 'Unauthorized: Only Doctor or Admin users can edit completed prescriptions.',
+          },
+          { status: 403 }
+        );
+      }
+
+      if (role === 'doctor' && Array.isArray(editorStoreIds) && editorStoreIds.length > 0) {
+        const upperStores = editorStoreIds.map((s: string) => s.toUpperCase());
+        const visitAliases = getStoreAliases(existingVisit.storeId).map((a) => a.toUpperCase());
+        const inBranch =
+          upperStores.includes('ALL') ||
+          upperStores.some((s: string) => visitAliases.includes(s) || s === existingVisit.storeId.toUpperCase());
+        if (!inBranch) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: 'Unauthorized: You do not have branch access to edit this consultation.',
+            },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const updates: any = {};
-    if (status) updates.status = status;
+    if (status && existingVisit.status !== 'Done') updates.status = status;
     if (caseNotes !== undefined) updates.caseNotes = caseNotes;
     if (prescriptionText !== undefined) updates.prescriptionText = prescriptionText;
+    if (patientReview !== undefined) updates.patientReview = patientReview;
     if (doctorId !== undefined) {
       updates.doctorId = doctorId;
       updates.isReadByDoctor = false; // Reset so newly assigned doctor receives notification
     }
     if (doctorName !== undefined) {
       updates.doctorName = doctorName;
+    }
+    if (clinicalImages !== undefined && Array.isArray(clinicalImages)) {
+      updates.clinicalImages = clinicalImages;
+      updates.prescriptionImage = clinicalImages[0]?.url || '';
     }
     if (prescriptionImage !== undefined) {
       // NFR-03: Validate image format and size if provided
@@ -236,12 +327,56 @@ export async function PUT(req: Request) {
       updates.prescriptionImage = prescriptionImage;
     }
 
+    // CR-03: Record audit entry when modifying a completed consultation
+    if (existingVisit.status === 'Done' && isEditingClinicalFields) {
+      const changedFields: string[] = [];
+      if (caseNotes !== undefined && caseNotes !== (existingVisit.caseNotes || '')) changedFields.push('caseNotes');
+      if (prescriptionText !== undefined && prescriptionText !== (existingVisit.prescriptionText || '')) {
+        changedFields.push('prescriptionText');
+      }
+      if (patientReview !== undefined && patientReview !== (existingVisit.patientReview || '')) {
+        changedFields.push('patientReview');
+      }
+      if (prescriptionImage !== undefined || clinicalImages !== undefined) {
+        changedFields.push('clinicalImages');
+      }
+
+      if (changedFields.length > 0) {
+        const nowIso = new Date().toISOString();
+        const prevHistory = Array.isArray(existingVisit.prescriptionHistory)
+          ? existingVisit.prescriptionHistory
+          : [];
+        updates.prescriptionHistory = [
+          ...prevHistory,
+          {
+            previousPrescriptionText: existingVisit.prescriptionText || '',
+            previousCaseNotes: existingVisit.caseNotes || '',
+            previousPatientReview: existingVisit.patientReview || '',
+            editedBy: editorName || 'Authorized User',
+            editedByRole: String(editorRole || 'doctor'),
+            editedAt: nowIso,
+            changedFields,
+          },
+        ];
+        updates.lastEditedBy = editorName || 'Authorized User';
+        updates.lastEditedAt = nowIso;
+      }
+
+      const editedVisit = await clinicService.updateVisit(visitId, updates);
+      return NextResponse.json({
+        success: true,
+        data: editedVisit,
+        editedAfterCompletion: true,
+        message: 'Prescription updated and audit record saved.',
+      });
+    }
+
     // If doctor opened the patient
     if (status === 'In consultation') {
       updates.isReadByDoctor = true;
     }
 
-    // If consultation is completed
+    // If consultation is completed for the first time
     if (status === 'Done') {
       updates.isReadByDoctor = true;
       updates.consultedAt = new Date().toISOString();
@@ -251,9 +386,6 @@ export async function PUT(req: Request) {
         return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
       }
 
-      // BUG-06 & BUG-15: Do NOT auto-create a bill in MongoDB when consultation is submitted.
-      // Consultation completion simply marks the visit as Done. The bill will be generated manually
-      // at the POS counter when the receptionist collects payment.
       return NextResponse.json({
         success: true,
         data: updatedVisit,

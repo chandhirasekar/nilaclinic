@@ -6,6 +6,7 @@ import { IService, IProduct } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function ServicesAndProductsMasterPage() {
   const { stores, selectedStore } = useClinic();
@@ -761,13 +762,14 @@ export default function ServicesAndProductsMasterPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-xs disabled:opacity-50"
+                  isLoading={isSubmitting}
+                  loadingText="Saving..."
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-xs cursor-pointer"
                 >
-                  {isSubmitting ? 'Saving...' : 'Save Treatment'}
-                </button>
+                  Save Treatment
+                </ButtonLoader>
               </div>
             </form>
           </div>
@@ -974,14 +976,15 @@ export default function ServicesAndProductsMasterPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-xs disabled:opacity-50 flex items-center space-x-1.5"
+                  isLoading={isSubmitting}
+                  loadingText="Updating..."
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-xs space-x-1.5 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{isSubmitting ? 'Updating...' : 'Update & Save'}</span>
-                </button>
+                  <span>Update &amp; Save</span>
+                </ButtonLoader>
               </div>
             </form>
           </div>
@@ -1062,13 +1065,14 @@ export default function ServicesAndProductsMasterPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm rounded-xl shadow-xs disabled:opacity-50"
+                  isLoading={isSubmitting}
+                  loadingText="Saving..."
+                  className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm rounded-xl shadow-xs cursor-pointer"
                 >
-                  {isSubmitting ? 'Saving...' : 'Save Product'}
-                </button>
+                  Save Product
+                </ButtonLoader>
               </div>
             </form>
           </div>
@@ -1184,14 +1188,15 @@ export default function ServicesAndProductsMasterPage() {
                 >
                   Cancel
                 </button>
-                <button
+                <ButtonLoader
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm rounded-xl shadow-xs disabled:opacity-50 flex items-center space-x-1.5"
+                  isLoading={isSubmitting}
+                  loadingText="Updating..."
+                  className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm rounded-xl shadow-xs space-x-1.5 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{isSubmitting ? 'Updating...' : 'Update & Save'}</span>
-                </button>
+                  <span>Update &amp; Save</span>
+                </ButtonLoader>
               </div>
             </form>
           </div>

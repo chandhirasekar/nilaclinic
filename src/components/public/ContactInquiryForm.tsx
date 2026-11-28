@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Send, CheckCircle2 } from 'lucide-react';
 import { PublicBranch } from '@/lib/publicData';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 interface ContactInquiryFormProps {
   branches: PublicBranch[];
@@ -116,14 +117,15 @@ export default function ContactInquiryForm({ branches }: ContactInquiryFormProps
       </div>
 
       <div className="pt-2 text-right">
-        <button
+        <ButtonLoader
           type="submit"
-          disabled={isSending}
-          className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs uppercase tracking-wider transition-all inline-flex items-center space-x-1.5 shadow-md shadow-emerald-600/20 disabled:opacity-50 cursor-pointer"
+          isLoading={isSending}
+          loadingText="Sending..."
+          className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs uppercase tracking-wider space-x-1.5 shadow-md shadow-emerald-600/20 cursor-pointer"
         >
           <Send className="w-3.5 h-3.5" />
-          <span>{isSending ? 'Sending...' : 'Submit Inquiry'}</span>
-        </button>
+          <span>Submit Inquiry</span>
+        </ButtonLoader>
       </div>
     </form>
   );

@@ -25,8 +25,9 @@ const StaffSchema: Schema = new Schema({
   commissionRate: { type: Number, default: 0 },
   status: { type: String, enum: ['Available', 'On Break', 'Busy', 'Off Duty'], default: 'Available' },
   revenueGenerated: { type: Number, default: 0 },
+  isFavorite: { type: Boolean, default: false },
   isActive: { type: Boolean, default: true },
   createdAt: { type: Date, default: Date.now },
-});
+}, { timestamps: true });
 
 export default mongoose.models.Staff || mongoose.model<IStaffDocument>('Staff', StaffSchema);

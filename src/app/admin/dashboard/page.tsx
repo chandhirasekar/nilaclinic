@@ -53,6 +53,7 @@ import CardSkeleton from '@/components/ui/skeletons/CardSkeleton';
 import TableSkeleton from '@/components/ui/skeletons/TableSkeleton';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
+import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function ClinicDashboardPage() {
   const { user, selectedStore, setSelectedStore, stores } = useClinic();
@@ -212,13 +213,27 @@ export default function ClinicDashboardPage() {
     Cash: { amount: 0, count: 0 },
     Card: { amount: 0, count: 0 },
     UPI: { amount: 0, count: 0 },
+    EMI: { amount: 0, count: 0 },
   };
 
-  const paymentModesChart = reportData?.paymentModesChart || [
+  const rawPaymentModesChart = reportData?.paymentModesChart || [
     { name: 'Cash', value: paymentModeTotals['Cash']?.amount || 0, count: paymentModeTotals['Cash']?.count || 0, color: '#10b981' },
     { name: 'UPI / QR', value: paymentModeTotals['UPI']?.amount || 0, count: paymentModeTotals['UPI']?.count || 0, color: '#6366f1' },
     { name: 'Credit/Debit Card', value: paymentModeTotals['Card']?.amount || 0, count: paymentModeTotals['Card']?.count || 0, color: '#0ea5e9' },
+    { name: 'EMI', value: paymentModeTotals['EMI']?.amount || 0, count: paymentModeTotals['EMI']?.count || 0, color: '#f59e0b' },
   ];
+
+  const paymentModesChart = rawPaymentModesChart.some((pm: any) => String(pm.name || '').toLowerCase().includes('emi'))
+    ? rawPaymentModesChart
+    : [
+        ...rawPaymentModesChart,
+        {
+          name: 'EMI',
+          value: paymentModeTotals['EMI']?.amount || 0,
+          count: paymentModeTotals['EMI']?.count || 0,
+          color: '#f59e0b',
+        },
+      ];
 
   const categoryBreakdown = reportData?.categoryBreakdown || [
     { name: 'Clinical Treatments', revenue: 0, count: 0, color: '#059669', share: 0 },
@@ -592,6 +607,9 @@ export default function ClinicDashboardPage() {
             <span className="px-2 py-0.5 bg-sky-50 text-sky-900 rounded border border-sky-200">
               Card: ₹{(paymentModeTotals['Card']?.amount || 0).toLocaleString()}
             </span>
+            <span className="px-2 py-0.5 bg-amber-50 text-amber-900 rounded border border-amber-200">
+              EMI: ₹{(paymentModeTotals['EMI']?.amount || 0).toLocaleString()}
+            </span>
           </div>
         </div>
 
@@ -713,14 +731,15 @@ export default function ClinicDashboardPage() {
               <span>Pending Doctor Consultation Bills Ready for Collection ({unpaidInvoices.length})</span>
             </div>
             <div className="flex items-center space-x-2">
-              <button
+              <ButtonLoader
                 type="button"
                 onClick={handleSettleAllCash}
-                disabled={settlingAll}
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition shadow-xs disabled:opacity-50 cursor-pointer"
+                isLoading={settlingAll}
+                loadingText="Settling All..."
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
               >
-                {settlingAll ? 'Settling All...' : 'Settle All as Paid (Cash)'}
-              </button>
+                Settle All as Paid (Cash)
+              </ButtonLoader>
             </div>
           </div>
 
@@ -736,14 +755,15 @@ export default function ClinicDashboardPage() {
                   <span>By: {inv.staffName}</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
+                  <ButtonLoader
                     type="button"
-                    disabled={settlingInvoiceId === (inv.invoiceNo || inv._id)}
+                    isLoading={settlingInvoiceId === (inv.invoiceNo || inv._id)}
+                    loadingText="Saving..."
                     onClick={() => handleQuickCollectCash(inv)}
-                    className="py-2 text-center bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-sm transition-all disabled:opacity-50 shadow-xs cursor-pointer"
+                    className="py-2 text-center bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-sm shadow-xs cursor-pointer"
                   >
-                    {settlingInvoiceId === (inv.invoiceNo || inv._id) ? 'Saving...' : 'Quick Cash Pay'}
-                  </button>
+                    Quick Cash Pay
+                  </ButtonLoader>
                   <Link
                     href={`/admin/pos?invoiceNo=${inv.invoiceNo}`}
                     className="py-2 text-center bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg text-sm transition-all shadow-xs"
@@ -1328,6 +1348,16 @@ export default function ClinicDashboardPage() {
                   </div>
                   <span className="text-lg font-black text-sky-900">
                     ₹{(paymentModeTotals['Card']?.amount || 0).toLocaleString()}
+                  </span>
+                </div>
+
+                <div className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl flex items-center justify-between">
+                  <div>
+                    <span className="font-bold text-amber-950 block text-sm">EMI / Health Finserv</span>
+                    <span className="text-xs text-amber-800 font-medium">{paymentModeTotals['EMI']?.count || 0} Transactions</span>
+                  </div>
+                  <span className="text-lg font-black text-amber-900">
+                    ₹{(paymentModeTotals['EMI']?.amount || 0).toLocaleString()}
                   </span>
                 </div>
               </div>

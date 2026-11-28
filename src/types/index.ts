@@ -42,7 +42,10 @@ export interface IStaff {
   commissionRate?: number;
   status?: 'Available' | 'On Break' | 'Busy' | 'Off Duty';
   revenueGenerated?: number;
+  isFavorite?: boolean;
   isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface IServiceCategory {
@@ -103,7 +106,7 @@ export interface IClinicSettings {
   billFooter: string;
   printSize: '80mm' | 'A4';
   gstOnBills: boolean; // default false
-  maxStaffDiscountPercent: number; // default 10%
+  maxStaffDiscountPercent: number; // default 100%
   staffCanEditPrice: boolean; // default false
   backDatedBillingRoles: string[]; // ['Admin']
   slotInterval: number; // default 15
@@ -268,10 +271,13 @@ export interface IUser {
   focus?: string;
   assignedStoreIds: string[];
   primaryStoreId?: string;
+  isFavorite?: boolean;
   isActive: boolean;
   specialization?: string;
   branch?: string; // compatibility alias
   salonName?: string; // compatibility alias
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface IInventory {
@@ -290,9 +296,26 @@ export interface IInventory {
   status?: 'In Stock' | 'Low Stock' | 'Out of Stock' | string;
 }
 
+export interface IClinicalImage {
+  url: string;
+  uploadedAt: string;
+  label?: string;
+}
+
+export interface IPrescriptionAuditEntry {
+  previousPrescriptionText?: string;
+  previousCaseNotes?: string;
+  previousPatientReview?: string;
+  editedBy: string;
+  editedByRole: string;
+  editedAt: string;
+  changedFields: string[];
+}
+
 export interface IVisit {
   _id?: any;
   visitId: string;
+  consultationNumber?: number;
   patientId: string;
   patientName: string;
   patientPhone: string;
@@ -302,7 +325,12 @@ export interface IVisit {
   status: 'Waiting' | 'In consultation' | 'Done';
   caseNotes?: string;
   prescriptionText?: string;
+  patientReview?: string;
   prescriptionImage?: string;
+  clinicalImages?: IClinicalImage[];
+  prescriptionHistory?: IPrescriptionAuditEntry[];
+  lastEditedBy?: string;
+  lastEditedAt?: string;
   isReadByDoctor?: boolean;
   billId?: string;
   createdAt: string;

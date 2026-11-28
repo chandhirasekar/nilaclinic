@@ -77,6 +77,7 @@ function QuickSalePOSContent() {
   const [inlineClientGender, setInlineClientGender] = useState<'Female' | 'Male' | 'Other'>('Female');
   const [inlineClientEmail, setInlineClientEmail] = useState('');
   const [inlineClientArea, setInlineClientArea] = useState('');
+  const [isAddingClient, setIsAddingClient] = useState(false);
 
   // Bill Information (FR-40)
   const [billDate, setBillDate] = useState(new Date().toISOString().split('T')[0]);
@@ -231,11 +232,13 @@ function QuickSalePOSContent() {
   // Inline Add Client (FR-22)
   const handleInlineAddClient = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAddingClient) return;
     if (!inlineClientName.trim() || !searchMobile.trim()) {
       alert('Client Name and Mobile Number are required.');
       return;
     }
 
+    setIsAddingClient(true);
     try {
       const res = await fetch('/api/customers', {
         method: 'POST',
@@ -259,6 +262,8 @@ function QuickSalePOSContent() {
       }
     } catch (err) {
       alert('Failed to register client inline');
+    } finally {
+      setIsAddingClient(false);
     }
   };
 
@@ -332,18 +337,19 @@ function QuickSalePOSContent() {
     const updated = [...items];
     (updated[index] as any)[field] = value;
 
-    // Recalculate row total (BUG-16: Zero qty gives ₹0; BUG-17: clamp discount & prices)
+    // Recalculate row total (CR-08: allow 0%–100% inclusive, validate & prevent negative totals)
     const rawQty = Number(updated[index].quantity);
     const qty = isNaN(rawQty) || rawQty < 0 ? 0 : rawQty;
     const price = Math.max(0, Number(updated[index].price) || 0);
-    const rawDisc = Number(updated[index].discountPercent) || 0;
-    const maxAllowedDisc = user?.role === 'admin' ? 100 : (settings?.maxStaffDiscountPercent || 10);
-    const discPct = Math.min(maxAllowedDisc, Math.max(0, rawDisc));
+    const rawDiscNum =
+      updated[index].discountPercent !== undefined && String(updated[index].discountPercent) !== ''
+        ? Number(updated[index].discountPercent)
+        : 0;
+    const clampedDiscPct = isNaN(rawDiscNum) ? 0 : Math.min(100, Math.max(0, rawDiscNum));
 
     updated[index].quantity = qty;
     updated[index].price = price;
-    updated[index].discountPercent = discPct;
-    const lineTotal = Math.max(0, Math.round(qty * price * (1 - discPct / 100)));
+    const lineTotal = Math.max(0, Math.round(qty * price * (1 - clampedDiscPct / 100)));
     updated[index].total = lineTotal;
 
     setItems(updated);
@@ -353,15 +359,25 @@ function QuickSalePOSContent() {
     setItems(items.filter((_, idx) => idx !== index));
   };
 
-  // calculations (Section 10 Calculation Rules)
+  // calculations (Section 10 Calculation Rules + CR-08)
   const subtotal = Math.max(0, items.reduce((sum, it) => sum + (it.total || 0), 0));
 
-  // Bill discount (BUG-17: clamp discount within staff limits and reject negatives)
+  const invalidRowDiscount = items.some((it) => {
+    const d = Number(it.discountPercent);
+    return isNaN(d) || d < 0 || d > 100;
+  });
+
+  // Bill discount (CR-08: 0% to 100% inclusive, reject invalid values, prevent negative totals)
   let billDiscountAmount = 0;
-  const maxStaffDisc = user?.role === 'admin' ? 100 : (settings?.maxStaffDiscountPercent || 10);
-  const safeDiscountVal = Math.max(0, Number(discountValue) || 0);
+  const rawDiscountNum = Number(discountValue);
+  const invalidBillDiscount =
+    discountType === 'percent'
+      ? isNaN(rawDiscountNum) || rawDiscountNum < 0 || rawDiscountNum > 100
+      : isNaN(rawDiscountNum) || rawDiscountNum < 0;
+
+  const safeDiscountVal = isNaN(rawDiscountNum) ? 0 : Math.max(0, rawDiscountNum);
   if (discountType === 'percent') {
-    const clampedPct = Math.min(maxStaffDisc, safeDiscountVal);
+    const clampedPct = Math.min(100, safeDiscountVal);
     billDiscountAmount = Math.round((subtotal * clampedPct) / 100);
   } else {
     billDiscountAmount = Math.min(subtotal, safeDiscountVal);
@@ -370,10 +386,10 @@ function QuickSalePOSContent() {
 
   // GST (if enabled in settings)
   const isGstOn = Boolean(settings?.gstOnBills);
-  const gstAmount = isGstOn ? Math.round((subtotal - billDiscountAmount) * 0.18) : 0;
+  const gstAmount = isGstOn ? Math.round(Math.max(0, subtotal - billDiscountAmount) * 0.18) : 0;
 
-  const grandTotal = subtotal - billDiscountAmount + gstAmount;
-  const payableAmount = grandTotal + (Number(tipAmount) || 0);
+  const grandTotal = Math.max(0, subtotal - billDiscountAmount + gstAmount);
+  const payableAmount = Math.max(0, grandTotal + Math.max(0, Number(tipAmount) || 0));
 
   // Payment splits calculation
   const cashRaw = Number(payments['Cash']) || 0;
@@ -393,9 +409,18 @@ function QuickSalePOSContent() {
   const totalPaidAcrossModes = nonCashTotal + effectiveCashApplied;
   const balanceRemaining = payableAmount - totalPaidAcrossModes;
 
-  // Auto-sync single payment mode when payableAmount changes (e.g. adding discount or line items)
+  // Auto-sync single payment mode when payableAmount changes (supports ₹0 when 100% discounted)
   useEffect(() => {
-    if (payableAmount <= 0) return;
+    if (payableAmount <= 0) {
+      setPayments((prev) => {
+        const zeroed: Record<string, number> = {};
+        Object.keys(prev).forEach((k) => {
+          zeroed[k] = 0;
+        });
+        return zeroed;
+      });
+      return;
+    }
     setPayments((prev) => {
       const activeEntries = Object.entries(prev).filter(([_, amt]) => Number(amt) > 0);
       if (activeEntries.length <= 1) {
@@ -467,6 +492,11 @@ function QuickSalePOSContent() {
 
     let finalPayments = { ...payments };
     const nonZeroModes = Object.entries(finalPayments).filter(([_, amt]) => Number(amt) > 0);
+
+    if (invalidRowDiscount || invalidBillDiscount) {
+      alert('Invalid discount percentage. Percentage discounts must be between 0% and 100%, and discount values cannot be negative.');
+      return;
+    }
 
     // If only one payment mode is used (or none), auto-balance to payableAmount to eliminate discrepancy
     if (nonZeroModes.length <= 1) {
@@ -836,12 +866,14 @@ function QuickSalePOSContent() {
                   >
                     Cancel
                   </button>
-                  <button
+                  <ButtonLoader
                     type="submit"
-                    className="px-3 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-bold shadow-2xs"
+                    isLoading={isAddingClient}
+                    loadingText="Saving Client..."
+                    className="px-3 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-bold shadow-2xs cursor-pointer"
                   >
-                    Save & Continue Billing
-                  </button>
+                    Save &amp; Continue Billing
+                  </ButtonLoader>
                 </div>
               </form>
             )}
@@ -916,15 +948,19 @@ function QuickSalePOSContent() {
                         <td className="px-3.5 py-2.5 text-center">
                           <input
                             type="number"
-                            min="0"
-                            max={user?.role === 'admin' ? 100 : (settings?.maxStaffDiscountPercent || 10)}
-                            value={it.discountPercent || 0}
+                            min={0}
+                            max={100}
+                            step="any"
+                            value={it.discountPercent ?? 0}
                             onChange={(e) => {
-                              const raw = Math.max(0, parseFloat(e.target.value) || 0);
-                              const maxAllowed = user?.role === 'admin' ? 100 : (settings?.maxStaffDiscountPercent || 10);
-                              updateItemField(idx, 'discountPercent', Math.min(maxAllowed, raw));
+                              const raw = e.target.value === '' ? 0 : parseFloat(e.target.value);
+                              updateItemField(idx, 'discountPercent', isNaN(raw) ? 0 : raw);
                             }}
-                            className="w-16 text-center bg-slate-50 border border-slate-200 rounded-lg py-1 text-sm font-semibold"
+                            className={`w-16 text-center bg-slate-50 border rounded-lg py-1 text-sm font-semibold ${
+                              (Number(it.discountPercent) || 0) < 0 || (Number(it.discountPercent) || 0) > 100
+                                ? 'border-rose-500 bg-rose-50 text-rose-700'
+                                : 'border-slate-200'
+                            }`}
                           />
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-black text-slate-900 text-sm">₹{it.total}</td>
@@ -1016,25 +1052,33 @@ function QuickSalePOSContent() {
                 </button>
                 <input
                   type="number"
-                  min="0"
-                  max={discountType === 'percent' ? (user?.role === 'admin' ? 100 : (settings?.maxStaffDiscountPercent || 10)) : subtotal}
-                  value={discountValue || ''}
-                  placeholder={discountType === 'percent' ? 'e.g. 10%' : 'e.g. ₹500'}
+                  min={0}
+                  max={discountType === 'percent' ? 100 : subtotal}
+                  step="any"
+                  value={discountValue === 0 ? '' : discountValue}
+                  placeholder={discountType === 'percent' ? '0 - 100%' : 'e.g. ₹500'}
                   onChange={(e) => {
-                    const val = Math.max(0, Number(e.target.value) || 0);
+                    const val = e.target.value === '' ? 0 : Number(e.target.value);
                     if (discountType === 'percent') {
-                      const maxLimit = user?.role === 'admin' ? 100 : (settings?.maxStaffDiscountPercent || 10);
-                      setDiscountValue(Math.min(maxLimit, val));
+                      setDiscountValue(isNaN(val) ? 0 : val);
                     } else {
-                      setDiscountValue(Math.min(subtotal, val));
+                      setDiscountValue(isNaN(val) ? 0 : Math.min(subtotal, val));
                     }
                   }}
-                  className="w-32 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold text-sm"
+                  className={`w-32 px-3 py-1.5 bg-slate-50 border rounded-lg font-bold text-sm ${
+                    invalidBillDiscount ? 'border-rose-500 bg-rose-50 text-rose-700' : 'border-slate-200'
+                  }`}
                 />
               </div>
-              <span className="text-xs text-slate-500 block font-medium">
-                Max staff discount limit: <strong>{settings?.maxStaffDiscountPercent || 10}%</strong>
-              </span>
+              {invalidBillDiscount || invalidRowDiscount ? (
+                <span className="text-xs text-rose-600 block font-bold">
+                  Discount percentage must be between 0% and 100% (no negative values).
+                </span>
+              ) : (
+                <span className="text-xs text-slate-500 block font-medium">
+                  Allowed percentage discount: <strong>0% – 100%</strong> (Max ₹{subtotal.toLocaleString('en-IN')})
+                </span>
+              )}
             </div>
 
             {/* Optional Tip against Staff (FR-48) */}
@@ -1086,7 +1130,7 @@ function QuickSalePOSContent() {
             </div>
 
             {/* Quick 1-click full payment buttons */}
-            <div className="flex items-center space-x-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="text-xs text-slate-500 font-bold uppercase mr-1">Pay All With:</span>
               {paymentModes.map((pm) => (
                 <button
