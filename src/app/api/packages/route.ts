@@ -59,3 +59,20 @@ export async function PUT(req: Request) {
   }
 }
 
+export async function DELETE(req: Request) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+    if (!id) {
+      return NextResponse.json({ success: false, message: 'Package ID is required' }, { status: 400 });
+    }
+    const deleted = await clinicService.deletePackage(id);
+    if (!deleted) {
+      return NextResponse.json({ success: false, message: 'Package not found' }, { status: 404 });
+    }
+    return NextResponse.json({ success: true, message: 'Package deleted successfully' });
+  } catch (err: any) {
+    return NextResponse.json({ success: false, message: err.message }, { status: 500 });
+  }
+}
+

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Building2, Plus, Edit2, CheckCircle2, XCircle, Phone, MapPin, Mail, ShieldAlert, Clock, Loader2 } from 'lucide-react';
+import { Building2, Plus, Edit2, CheckCircle2, XCircle, Phone, MapPin, Mail, ShieldAlert, Clock, Loader2, Trash2 } from 'lucide-react';
 import { IStore } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
@@ -30,6 +30,7 @@ export default function StoreMasterPage() {
   const [success, setSuccess] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [togglingStoreCode, setTogglingStoreCode] = useState<string | null>(null);
+  const [deletingStoreCode, setDeletingStoreCode] = useState<string | null>(null);
 
   const {
     visibleItems: visibleStores,
@@ -168,6 +169,35 @@ export default function StoreMasterPage() {
       alert('Error updating store status');
     } finally {
       setTogglingStoreCode(null);
+    }
+  };
+
+  const handleDeleteStore = async (st: IStore) => {
+    if (deletingStoreCode) return;
+    if (stores.length <= 1) {
+      alert('At least one clinic branch must remain active.');
+      return;
+    }
+    if (!window.confirm(`Delete clinic branch "[${st.code}] ${st.name}"? This cannot be undone.`)) return;
+    setDeletingStoreCode(st.code);
+    try {
+      const res = await fetch(`/api/stores?code=${encodeURIComponent(st.code)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (selectedStore.toUpperCase() === st.code.toUpperCase()) {
+          const nextStore = stores.find((s) => s.code !== st.code);
+          if (nextStore) setSelectedStore(nextStore.code);
+        }
+        await refreshStores();
+      } else {
+        alert(data.message || 'Failed to delete store');
+      }
+    } catch {
+      alert('Error deleting store');
+    } finally {
+      setDeletingStoreCode(null);
     }
   };
 
@@ -357,6 +387,18 @@ export default function StoreMasterPage() {
                       <XCircle className="w-4 h-4" />
                     ) : (
                       <CheckCircle2 className="w-4 h-4" />
+                    )}
+                  </button>
+                  <button
+                    disabled={deletingStoreCode === st.code}
+                    onClick={() => handleDeleteStore(st)}
+                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors border border-transparent hover:border-rose-200 cursor-pointer disabled:opacity-50"
+                    title="Delete Branch"
+                  >
+                    {deletingStoreCode === st.code ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
                     )}
                   </button>
                 </div>

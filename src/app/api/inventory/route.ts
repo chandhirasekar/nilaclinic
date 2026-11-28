@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import { connectToDatabase } from '@/lib/db';
 import Inventory from '@/lib/models/Inventory';
 import { IInventory } from '@/types';
@@ -35,6 +36,34 @@ export async function POST(req: Request) {
     const newItem: IInventory = { _id: 'i' + Date.now(), ...body };
     initialInventory.push(newItem);
     return NextResponse.json({ success: true, data: newItem });
+  } catch (err: any) {
+    return NextResponse.json({ success: false, message: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+    if (!id) {
+      return NextResponse.json({ success: false, message: 'Inventory item ID is required' }, { status: 400 });
+    }
+    const db = await connectToDatabase();
+    if (db) {
+      const isValidOid = mongoose.isValidObjectId(id);
+      const query = isValidOid ? { $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }] } : { _id: id };
+      const res = await Inventory.deleteOne(query);
+      if (res.deletedCount > 0) {
+        return NextResponse.json({ success: true, message: 'Inventory item deleted successfully' });
+      }
+      return NextResponse.json({ success: false, message: 'Inventory item not found' }, { status: 404 });
+    }
+    const idx = initialInventory.findIndex((item) => String(item._id) === String(id));
+    if (idx !== -1) {
+      initialInventory.splice(idx, 1);
+      return NextResponse.json({ success: true, message: 'Inventory item deleted successfully' });
+    }
+    return NextResponse.json({ success: false, message: 'Inventory item not found' }, { status: 404 });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
   }

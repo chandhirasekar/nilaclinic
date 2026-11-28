@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Plus, Search, AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { Plus, Search, AlertTriangle, CheckCircle2, X, Trash2 } from 'lucide-react';
 import { IInventory } from '@/types';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
@@ -13,6 +13,7 @@ export default function InventoryPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
 
   const [newItem, setNewItem] = useState({
     name: '',
@@ -58,6 +59,28 @@ export default function InventoryPage() {
       alert('Error creating inventory item');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteItem = async (item: IInventory) => {
+    const id = String(item._id);
+    if (deletingItemId) return;
+    if (!window.confirm(`Delete stock item "${item.name}"? This cannot be undone.`)) return;
+    setDeletingItemId(id);
+    try {
+      const res = await fetch(`/api/inventory?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (data.success) {
+        setItems((prev) => prev.filter((it) => String(it._id) !== id));
+      } else {
+        alert(data.message || 'Failed to delete stock item');
+      }
+    } catch {
+      alert('Error deleting stock item');
+    } finally {
+      setDeletingItemId(null);
     }
   };
 
@@ -116,6 +139,7 @@ export default function InventoryPage() {
                 <th className="px-6 py-3.5">Cost / Selling</th>
                 <th className="px-6 py-3.5">Use Type</th>
                 <th className="px-6 py-3.5">Status</th>
+                <th className="px-6 py-3.5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -173,6 +197,19 @@ export default function InventoryPage() {
                           Sufficient
                         </span>
                       )}
+                    </td>
+                    <td className="px-6 py-4 text-right">
+                      <ButtonLoader
+                        type="button"
+                        isLoading={deletingItemId === String(item._id)}
+                        loadingText="Deleting..."
+                        onClick={() => handleDeleteItem(item)}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-slate-200 hover:border-rose-300 rounded-lg text-xs font-bold space-x-1 cursor-pointer"
+                        title="Delete Stock Item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </ButtonLoader>
                     </td>
                   </tr>
                 );

@@ -917,6 +917,24 @@ class ClinicService {
     return null;
   }
 
+  async deleteStore(code: string): Promise<boolean> {
+    const upperCode = code.toUpperCase().trim();
+    let found = false;
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const res = await (Store as any).deleteOne({ code: upperCode });
+        if (res.deletedCount > 0) found = true;
+      }
+    } catch (e) {
+      console.error('Error deleting store in MongoDB:', e);
+    }
+    const before = this.stores.length;
+    this.stores = this.stores.filter(s => s.code.toUpperCase() !== upperCode);
+    if (this.stores.length < before) found = true;
+    return found;
+  }
+
   async getNextInvoiceNumber(storeCode: string): Promise<string> {
     const targetCode = storeCode.toUpperCase();
     let store = await this.getStoreByCode(targetCode);
@@ -1676,6 +1694,31 @@ class ClinicService {
     return null;
   }
 
+  private async deleteDocById(model: any, id: string, memoryList: any[]): Promise<boolean> {
+    let found = false;
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const isValidOid = mongoose.isValidObjectId(id);
+        const query = isValidOid ? { $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }] } : { _id: id };
+        const res = await model.deleteOne(query);
+        if (res.deletedCount > 0) found = true;
+      }
+    } catch (e) {
+      console.error('Error deleting document in MongoDB:', e);
+    }
+    const idx = memoryList.findIndex((item) => String(item._id) === String(id));
+    if (idx !== -1) {
+      memoryList.splice(idx, 1);
+      found = true;
+    }
+    return found;
+  }
+
+  async deleteService(id: string): Promise<boolean> {
+    return this.deleteDocById(Service as any, id, this.services);
+  }
+
   async getProducts(storeCode?: string): Promise<IProduct[]> {
     try {
       const db = await connectToDatabase();
@@ -1773,6 +1816,10 @@ class ClinicService {
       return this.products[idx];
     }
     return null;
+  }
+
+  async deleteProduct(id: string): Promise<boolean> {
+    return this.deleteDocById(Product as any, id, this.products);
   }
 
   // ================= PAYMENT MODES MASTER (M2) =================
@@ -2358,6 +2405,10 @@ class ClinicService {
       return this.packages[idx];
     }
     return null;
+  }
+
+  async deletePackage(id: string): Promise<boolean> {
+    return this.deleteDocById(PackageMaster as any, id, this.packages);
   }
 
   // ================= CUSTOMER PACKAGES & REDEMPTIONS (M4 - Phase 2) =================

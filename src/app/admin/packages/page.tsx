@@ -18,6 +18,7 @@ import {
   History,
   X,
   Layers,
+  Trash2,
 } from 'lucide-react';
 import { IPackageMaster, ICustomerPackage, IService, ICustomer, IStaff } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
@@ -46,6 +47,7 @@ export default function PackagesPage() {
   const [validityDays, setValidityDays] = useState<number>(180);
   const [availableStores, setAvailableStores] = useState<string[]>(['ALL']);
   const [isCreatingPackage, setIsCreatingPackage] = useState(false);
+  const [deletingPackageId, setDeletingPackageId] = useState<string | null>(null);
 
   // Customer Packages Tab
   const [searchPackageQuery, setSearchPackageQuery] = useState('');
@@ -194,6 +196,28 @@ export default function PackagesPage() {
       alert('Error creating package');
     } finally {
       setIsCreatingPackage(false);
+    }
+  };
+
+  const handleDeletePackage = async (pkg: IPackageMaster) => {
+    const id = String(pkg._id);
+    if (deletingPackageId) return;
+    if (!window.confirm(`Delete package "${pkg.name}"? Existing client balances will remain preserved.`)) return;
+    setDeletingPackageId(id);
+    try {
+      const res = await fetch(`/api/packages?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (data.success) {
+        await loadData();
+      } else {
+        alert(data.message || 'Failed to delete package');
+      }
+    } catch {
+      alert('Error deleting package');
+    } finally {
+      setDeletingPackageId(null);
     }
   };
 
@@ -407,10 +431,22 @@ export default function PackagesPage() {
                 </div>
 
                 <div className="bg-slate-50 p-3.5 border-t border-slate-100 flex items-center justify-between text-xs sm:text-sm text-slate-600 font-medium">
-                  <span>Active in POS Quick Sale</span>
                   <span className="inline-flex items-center text-emerald-700 font-bold">
-                    <CheckCircle2 className="w-4 h-4 mr-1 text-emerald-600" /> Ready to Sell
+                    <CheckCircle2 className="w-4 h-4 mr-1 text-emerald-600" /> Ready in POS
                   </span>
+                  {user?.role === 'admin' && (
+                    <ButtonLoader
+                      type="button"
+                      isLoading={deletingPackageId === String(pkg._id)}
+                      loadingText="Deleting..."
+                      onClick={() => handleDeletePackage(pkg)}
+                      className="px-2.5 py-1 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-200 hover:border-rose-300 rounded-lg text-xs font-bold space-x-1 cursor-pointer"
+                      title="Delete Package"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </ButtonLoader>
+                  )}
                 </div>
               </div>
             ))}

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Plus, Search, Clock, Sparkles, Package, Tag, Building2, CheckCircle2, Edit2, X, Filter, Upload, Image as ImageIcon, Star } from 'lucide-react';
+import { Plus, Search, Clock, Sparkles, Package, Tag, Building2, CheckCircle2, Edit2, X, Filter, Upload, Image as ImageIcon, Star, Trash2 } from 'lucide-react';
 import { IService, IProduct } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
@@ -17,6 +17,8 @@ export default function ServicesAndProductsMasterPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
+  const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
 
   // Service Modal State (Create)
   const [showServiceModal, setShowServiceModal] = useState(false);
@@ -261,6 +263,48 @@ export default function ServicesAndProductsMasterPage() {
     }
   };
 
+  const handleDeleteService = async (svc: IService) => {
+    if (deletingServiceId) return;
+    if (!window.confirm(`Delete treatment "${svc.name}"? This cannot be undone.`)) return;
+    setDeletingServiceId(String(svc._id));
+    try {
+      const res = await fetch(`/api/masters/services?id=${encodeURIComponent(String(svc._id))}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (data.success) {
+        await loadData();
+      } else {
+        alert(data.message || 'Failed to delete treatment');
+      }
+    } catch {
+      alert('Failed to delete treatment');
+    } finally {
+      setDeletingServiceId(null);
+    }
+  };
+
+  const handleDeleteProduct = async (prod: IProduct) => {
+    if (deletingProductId) return;
+    if (!window.confirm(`Delete product "${prod.name}"? This cannot be undone.`)) return;
+    setDeletingProductId(String(prod._id));
+    try {
+      const res = await fetch(`/api/masters/products?id=${encodeURIComponent(String(prod._id))}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (data.success) {
+        await loadData();
+      } else {
+        alert(data.message || 'Failed to delete product');
+      }
+    } catch {
+      alert('Failed to delete product');
+    } finally {
+      setDeletingProductId(null);
+    }
+  };
+
   const serviceCategories = ['All', ...Array.from(new Set(services.map((s) => s.category).filter(Boolean)))];
   const productCategories = ['All', ...Array.from(new Set(products.map((p) => p.category).filter(Boolean)))];
 
@@ -467,12 +511,23 @@ export default function ServicesAndProductsMasterPage() {
                         setEditingService({ ...svc });
                         setShowEditServiceModal(true);
                       }}
-                      className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-bold text-xs rounded-lg transition-all border border-slate-200 hover:border-emerald-300"
+                      className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-bold text-xs rounded-lg transition-all border border-slate-200 hover:border-emerald-300 cursor-pointer"
                       title="Edit Treatment Details"
                     >
                       <Edit2 className="w-3 h-3" />
                       <span>Edit</span>
                     </button>
+                    <ButtonLoader
+                      type="button"
+                      isLoading={deletingServiceId === String(svc._id)}
+                      loadingText="..."
+                      onClick={() => handleDeleteService(svc)}
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600 font-bold text-xs rounded-lg border border-slate-200 hover:border-rose-300 space-x-1 cursor-pointer"
+                      title="Delete Treatment"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </ButtonLoader>
                   </div>
                 </div>
 
@@ -534,12 +589,23 @@ export default function ServicesAndProductsMasterPage() {
                         setEditingProduct({ ...prod });
                         setShowEditProductModal(true);
                       }}
-                      className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-sky-50 text-slate-700 hover:text-sky-700 font-bold text-xs rounded-lg transition-all border border-slate-200 hover:border-sky-300"
+                      className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-sky-50 text-slate-700 hover:text-sky-700 font-bold text-xs rounded-lg transition-all border border-slate-200 hover:border-sky-300 cursor-pointer"
                       title="Edit Product Details"
                     >
                       <Edit2 className="w-3 h-3" />
                       <span>Edit</span>
                     </button>
+                    <ButtonLoader
+                      type="button"
+                      isLoading={deletingProductId === String(prod._id)}
+                      loadingText="..."
+                      onClick={() => handleDeleteProduct(prod)}
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600 font-bold text-xs rounded-lg border border-slate-200 hover:border-rose-300 space-x-1 cursor-pointer"
+                      title="Delete Product"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </ButtonLoader>
                   </div>
                 </div>
 
