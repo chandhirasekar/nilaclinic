@@ -117,18 +117,35 @@ function QuickSalePOSContent() {
   const [showRecentActivity, setShowRecentActivity] = useState(false);
   const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
 
-  // Load recent consultations awaiting billing
+  // Load today's completed consultations awaiting billing
+  const loadRecentConsultations = () => {
+    if (!selectedStore) return;
+    const now = new Date();
+    const pad = (n: number) => n.toString().padStart(2, '0');
+    const todayYMD = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+    fetch(`/api/visits?storeCode=${selectedStore}&status=Done&todayOnly=true&date=${todayYMD}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.data)) {
+          setRecentConsultations(
+            data.data.filter((v: any) => {
+              if (v.billId) return false;
+              const ts = v.consultedAt || v.createdAt;
+              if (!ts) return false;
+              const d = new Date(ts);
+              if (isNaN(d.getTime())) return false;
+              const localD = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+              return localD === todayYMD;
+            })
+          );
+        }
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
-    if (selectedStore) {
-      fetch(`/api/visits?storeCode=${selectedStore}&status=Done`)
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && Array.isArray(data.data)) {
-            setRecentConsultations(data.data.filter((v: any) => !v.billId));
-          }
-        })
-        .catch(() => {});
-    }
+    loadRecentConsultations();
   }, [selectedStore]);
 
   // BR-03: Doctor restricted from seeing billing amounts or bills
@@ -578,6 +595,7 @@ function QuickSalePOSContent() {
           window.history.replaceState(null, '', '/admin/pos');
         }
         refreshInvoices();
+        loadRecentConsultations();
       } else {
         alert(data.message || 'Error completing checkout');
       }
@@ -761,7 +779,7 @@ function QuickSalePOSContent() {
                 {showRecentActivity && (
                   <div className="absolute left-0 mt-2 w-80 bg-white rounded-2xl shadow-2xl border border-slate-200 p-3 z-30 space-y-2">
                     <div className="flex items-center justify-between pb-2 border-b border-slate-100 text-xs font-bold text-slate-800">
-                      <span>Completed Consultations ({recentConsultations.length})</span>
+                      <span>Today&apos;s Completed Consultations ({recentConsultations.length})</span>
                       <button onClick={() => setShowRecentActivity(false)} className="text-slate-400 hover:text-slate-600">
                         <X className="w-4 h-4" />
                       </button>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ClipboardList,
   Search,
@@ -37,6 +37,7 @@ export default function PatientEntryAndQueuePage() {
   const [totalPatients, setTotalPatients] = useState(0);
   const [isSubmittingReg, setIsSubmittingReg] = useState(false);
   const [isSubmittingAssign, setIsSubmittingAssign] = useState(false);
+  const latestPatientReqRef = useRef(0);
 
   // Registration Form State
   const [showRegModal, setShowRegModal] = useState(false);
@@ -67,11 +68,35 @@ export default function PatientEntryAndQueuePage() {
   const [assignError, setAssignError] = useState('');
   const [reassignVisitId, setReassignVisitId] = useState<string | null>(null);
 
+  const fetchPatientsOnly = async (searchVal: string) => {
+    const reqId = ++latestPatientReqRef.current;
+    setLoading(true);
+    try {
+      const patRes = await fetch(
+        `/api/patients?storeCode=${selectedStore}&search=${encodeURIComponent(searchVal.trim())}&page=1&limit=10`
+      );
+      const patData = await patRes.json();
+      if (reqId === latestPatientReqRef.current && patData.success) {
+        setPatients(patData.data || []);
+        setPage(1);
+        setTotalPatients(patData.pagination?.total ?? (patData.data || []).length);
+        setHasMore(Boolean(patData.pagination?.hasMore));
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      if (reqId === latestPatientReqRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
   const loadData = async () => {
+    const reqId = ++latestPatientReqRef.current;
     setLoading(true);
     try {
       const [patRes, visRes, docRes] = await Promise.all([
-        fetch(`/api/patients?storeCode=${selectedStore}&search=${encodeURIComponent(debouncedSearch)}&page=1&limit=10`),
+        fetch(`/api/patients?storeCode=${selectedStore}&search=${encodeURIComponent(debouncedSearch.trim())}&page=1&limit=10`),
         fetch(`/api/visits?storeCode=${selectedStore}`),
         fetch(`/api/users?storeCode=${selectedStore}&role=doctor&activeOnly=true`),
       ]);
@@ -80,7 +105,7 @@ export default function PatientEntryAndQueuePage() {
       const visData = await visRes.json();
       const docData = await docRes.json();
 
-      if (patData.success) {
+      if (reqId === latestPatientReqRef.current && patData.success) {
         setPatients(patData.data || []);
         setPage(1);
         setTotalPatients(patData.pagination?.total ?? (patData.data || []).length);
@@ -100,7 +125,9 @@ export default function PatientEntryAndQueuePage() {
     } catch (err) {
       console.error(err);
     } finally {
-      setLoading(false);
+      if (reqId === latestPatientReqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -132,7 +159,11 @@ export default function PatientEntryAndQueuePage() {
 
   useEffect(() => {
     loadData();
-  }, [selectedStore, debouncedSearch]);
+  }, [selectedStore]);
+
+  useEffect(() => {
+    fetchPatientsOnly(debouncedSearch);
+  }, [debouncedSearch]);
 
   // Keep selectedDoctorId in sync with current store's active doctors
   useEffect(() => {
@@ -456,8 +487,18 @@ export default function PatientEntryAndQueuePage() {
               placeholder="Search by Mobile, Name, or Patient ID..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none font-medium"
+              className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none font-medium"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                title="Clear search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
           <span className="text-sm text-slate-600 font-medium">
             Registered Patients in [{selectedStore}]: <strong className="text-slate-900 font-bold">{totalPatients || patients.length}</strong>

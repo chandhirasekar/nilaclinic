@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import clinicService from '@/lib/clinicService';
+import clinicService, { getLocalDateString } from '@/lib/clinicService';
 import { getStoreAliases } from '@/lib/storeHelpers';
 
 export async function GET(req: Request) {
@@ -11,8 +11,21 @@ export async function GET(req: Request) {
     const patientId = searchParams.get('patientId') || undefined;
     const patientPhone = searchParams.get('patientPhone') || undefined;
     const unreadOnly = searchParams.get('unread') === 'true';
+    const todayOnly = searchParams.get('todayOnly') === 'true';
+    const dateParam = searchParams.get('date') || undefined;
 
     let visits = await clinicService.getVisits(storeCode, doctorId, status);
+
+    if (todayOnly || dateParam) {
+      const targetYMD = dateParam || getLocalDateString(new Date());
+      visits = visits.filter((v) => {
+        const ts = v.consultedAt || v.createdAt;
+        if (!ts) return false;
+        const d = new Date(ts);
+        if (isNaN(d.getTime())) return false;
+        return getLocalDateString(d) === targetYMD;
+      });
+    }
 
     if (patientId || patientPhone) {
       visits = visits.filter(

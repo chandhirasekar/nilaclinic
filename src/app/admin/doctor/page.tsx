@@ -24,8 +24,9 @@ import {
   Images,
   Save,
   Loader2,
+  Package,
 } from 'lucide-react';
-import { IVisit, ICustomer, IClinicalImage } from '@/types';
+import { IVisit, ICustomer, IClinicalImage, IProduct } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
@@ -82,6 +83,9 @@ export default function DoctorPanelPage() {
   const [removingImageIdx, setRemovingImageIdx] = useState<number | null>(null);
   const [completedSuccess, setCompletedSuccess] = useState('');
   const [lightboxImage, setLightboxImage] = useState<{ url: string; label: string } | null>(null);
+  const [catalogProducts, setCatalogProducts] = useState<IProduct[]>([]);
+  const [activeMedSuggestIdx, setActiveMedSuggestIdx] = useState<number | null>(null);
+  const [highlightedSuggestIdx, setHighlightedSuggestIdx] = useState<number>(0);
 
   const isFetchingVisitsRef = useRef(false);
   const latestRequestIdRef = useRef(0);
@@ -127,6 +131,18 @@ export default function DoctorPanelPage() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [selectedStore, user?._id, user?.role, isInitialized]);
+
+  useEffect(() => {
+    if (!isInitialized) return;
+    fetch(`/api/masters/products?storeCode=${selectedStore}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.data)) {
+          setCatalogProducts(data.data);
+        }
+      })
+      .catch(() => {});
+  }, [selectedStore, isInitialized]);
 
   // Stop camera stream cleanly on unmount or close
   const stopCameraStream = () => {
@@ -578,6 +594,35 @@ export default function DoctorPanelPage() {
     setCapturedDataUrl('');
     setCameraError('');
     setShowCameraModal(false);
+  };
+
+  const getProductSuggestions = (query: string): IProduct[] => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const matches = catalogProducts.filter(
+      (p) => p.name.toLowerCase().includes(q) || (p.category || '').toLowerCase().includes(q)
+    );
+    matches.sort((a, b) => {
+      const aInternal = a.internalUse ? 1 : 0;
+      const bInternal = b.internalUse ? 1 : 0;
+      if (aInternal !== bInternal) return aInternal - bInternal;
+      const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+      const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      return a.name.localeCompare(b.name);
+    });
+    return matches.slice(0, 12);
+  };
+
+  const handleSelectProductSuggestion = (rowIndex: number, prod: IProduct) => {
+    const updated = [...prescriptionRows];
+    updated[rowIndex].medicineName = prod.name;
+    if (!updated[rowIndex].dosage.trim() && prod.volume && prod.volume > 0) {
+      updated[rowIndex].dosage = `${prod.volume} ${prod.unit || ''}`.trim();
+    }
+    setPrescriptionRows(updated);
+    setActiveMedSuggestIdx(null);
+    setHighlightedSuggestIdx(0);
   };
 
   // Structured prescription row handlers
@@ -1281,21 +1326,81 @@ export default function DoctorPanelPage() {
                       <div className="col-span-2">Duration</div>
                       <div className="col-span-2">Instructions</div>
                     </div>
-                    {prescriptionRows.map((row, idx) => (
+                    {prescriptionRows.map((row, idx) => {
+                      const suggestions =
+                        !isReadOnly && activeMedSuggestIdx === idx ? getProductSuggestions(row.medicineName) : [];
+                      return (
                       <div
                         key={idx}
                         className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-[#f8fbfb] p-2.5 rounded-xl border border-slate-200/80 items-center"
                       >
-                        <div className="sm:col-span-4">
+                        <div className="sm:col-span-4 relative">
                           <label className="sm:hidden block text-[10px] font-semibold text-slate-500 mb-0.5">Medicine Name</label>
                           <input
                             type="text"
                             disabled={isReadOnly}
-                            placeholder="e.g. Clindamycin Gel"
+                            placeholder="Type product / medicine name..."
                             value={row.medicineName}
-                            onChange={(e) => handleUpdateMedicineRow(idx, 'medicineName', e.target.value)}
+                            onFocus={() => {
+                              setActiveMedSuggestIdx(idx);
+                              setHighlightedSuggestIdx(0);
+                            }}
+                            onBlur={() => {
+                              setTimeout(() => {
+                                setActiveMedSuggestIdx((prev) => (prev === idx ? null : prev));
+                              }, 150);
+                            }}
+                            onChange={(e) => {
+                              handleUpdateMedicineRow(idx, 'medicineName', e.target.value);
+                              setActiveMedSuggestIdx(idx);
+                              setHighlightedSuggestIdx(0);
+                            }}
+                            onKeyDown={(e) => {
+                              if (suggestions.length === 0) return;
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                setHighlightedSuggestIdx((prev) => (prev + 1) % suggestions.length);
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                setHighlightedSuggestIdx((prev) => (prev - 1 + suggestions.length) % suggestions.length);
+                              } else if (e.key === 'Enter' && activeMedSuggestIdx === idx) {
+                                e.preventDefault();
+                                handleSelectProductSuggestion(idx, suggestions[highlightedSuggestIdx] || suggestions[0]);
+                              } else if (e.key === 'Escape') {
+                                setActiveMedSuggestIdx(null);
+                              }
+                            }}
                             className="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs disabled:bg-slate-100 focus:border-[#0d6e75] focus:ring-1 focus:ring-[#0d6e75]/30 outline-none"
                           />
+                          {suggestions.length > 0 && (
+                            <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-white border border-slate-200 rounded-xl shadow-xl max-h-56 overflow-y-auto divide-y divide-slate-100">
+                              {suggestions.map((prod, sIdx) => (
+                                <button
+                                  key={String(prod._id || prod.name)}
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    handleSelectProductSuggestion(idx, prod);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                                    sIdx === highlightedSuggestIdx ? 'bg-teal-50 text-[#0d6e75]' : 'hover:bg-slate-50 text-slate-800'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold truncate flex items-center gap-1.5">
+                                      <Package className="w-3 h-3 text-[#0d6e75] shrink-0" />
+                                      <span className="truncate">{prod.name}</span>
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 truncate pl-4">
+                                      {prod.category}
+                                      {prod.volume ? ` • ${prod.volume} ${prod.unit || ''}` : ''}
+                                      {prod.stockQuantity !== undefined ? ` • Stock: ${Number(prod.stockQuantity.toFixed(2))}` : ''}
+                                    </div>
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                         <div className="sm:col-span-2">
                           <label className="sm:hidden block text-[10px] font-semibold text-slate-500 mb-0.5">Dosage</label>
@@ -1358,7 +1463,8 @@ export default function DoctorPanelPage() {
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <textarea

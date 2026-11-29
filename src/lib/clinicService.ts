@@ -1899,6 +1899,57 @@ class ClinicService {
   }
 
   // ================= CUSTOMERS MASTER (M3 - Shared across stores) =================
+  private buildCustomerQuery(storeCode?: string, search?: string): any {
+    const query: any = {};
+    const trimmed = (search || '').trim();
+    if (storeCode && storeCode !== 'ALL' && !trimmed) {
+      const aliases = getStoreAliases(storeCode);
+      query.$or = [
+        { firstStoreId: { $in: aliases } },
+        { storeId: { $in: aliases } },
+      ];
+    }
+    if (trimmed) {
+      const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const orConditions: any[] = [
+        { name: { $regex: escaped, $options: 'i' } },
+        { mobile: { $regex: escaped, $options: 'i' } },
+        { phone: { $regex: escaped, $options: 'i' } },
+        { customerId: { $regex: escaped, $options: 'i' } },
+        { patientId: { $regex: escaped, $options: 'i' } },
+      ];
+      const digits = trimmed.replace(/[^0-9]/g, '');
+      if (digits.length >= 3) {
+        const targetDigits = digits.length > 10 ? digits.slice(-10) : digits;
+        const flexDigits = targetDigits.split('').join('[\\s\\-()]*');
+        orConditions.push(
+          { mobile: { $regex: flexDigits } },
+          { phone: { $regex: flexDigits } }
+        );
+      }
+      query.$or = orConditions;
+    }
+    return query;
+  }
+
+  private matchesCustomerInMemory(c: ICustomer, search: string): boolean {
+    const trimmed = search.trim();
+    const q = trimmed.toLowerCase();
+    const digits = trimmed.replace(/[^0-9]/g, '');
+    const targetDigits = digits.length > 10 ? digits.slice(-10) : digits;
+    const cMobileDigits = (c.mobile || '').replace(/[^0-9]/g, '');
+    const cPhoneDigits = ((c as any).phone || '').replace(/[^0-9]/g, '');
+
+    return (
+      c.name.toLowerCase().includes(q) ||
+      (c.mobile || '').toLowerCase().includes(q) ||
+      ((c as any).phone || '').toLowerCase().includes(q) ||
+      (c.customerId || '').toLowerCase().includes(q) ||
+      ((c as any).patientId || '').toLowerCase().includes(q) ||
+      (targetDigits.length >= 3 && (cMobileDigits.includes(targetDigits) || cPhoneDigits.includes(targetDigits)))
+    );
+  }
+
   async getCustomers(
     storeCode?: string,
     search?: string,
@@ -1907,28 +1958,12 @@ class ClinicService {
     const limit = options?.limit ?? 25;
     const page = options?.page ?? 1;
     const skip = options?.skip ?? (page - 1) * limit;
+    const trimmedSearch = (search || '').trim();
 
     try {
       const db = await connectToDatabase();
       if (db) {
-        const query: any = {};
-        if (storeCode && storeCode !== 'ALL' && !search) {
-          const aliases = getStoreAliases(storeCode);
-          query.$or = [
-            { firstStoreId: { $in: aliases } },
-            { storeId: { $in: aliases } },
-          ];
-        }
-        if (search) {
-          const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          query.$or = [
-            { name: { $regex: escaped, $options: 'i' } },
-            { mobile: { $regex: escaped, $options: 'i' } },
-            { phone: { $regex: escaped, $options: 'i' } },
-            { customerId: { $regex: escaped, $options: 'i' } },
-            { patientId: { $regex: escaped, $options: 'i' } },
-          ];
-        }
+        const query = this.buildCustomerQuery(storeCode, trimmedSearch);
         const docs = await (Customer as any)
           .find(query)
           .select('customerId patientId name mobile phone gender age dob email area address allergyNotes skinHairNotes notes firstStoreId storeId visits totalSpent createdAt')
@@ -2018,33 +2053,23 @@ class ClinicService {
           });
         }
 
-        // If docs is empty and DB has records, return empty array (do not leak in-memory fallback)
-        const total = await (Customer as any).countDocuments().catch(() => 0);
-        if (total > 0) {
-          return [];
-        }
+        // When connected to MongoDB, return empty array rather than leaking in-memory fallback
+        return [];
       }
     } catch (e) {
       console.error('Error in getCustomers:', e);
     }
 
     let res = this.customers;
-    if (storeCode && storeCode !== 'ALL' && !search) {
+    if (storeCode && storeCode !== 'ALL' && !trimmedSearch) {
       const aliases = getStoreAliases(storeCode).map(a => a.toUpperCase());
       res = res.filter(c =>
         aliases.includes((c.firstStoreId || '').toUpperCase()) ||
         aliases.includes(((c as any).storeId || '').toUpperCase())
       );
     }
-    if (search) {
-      const q = search.toLowerCase();
-      res = res.filter(c =>
-        c.name.toLowerCase().includes(q) ||
-        (c.mobile || '').includes(q) ||
-        ((c as any).phone || '').includes(q) ||
-        (c.customerId || '').toLowerCase().includes(q) ||
-        ((c as any).patientId || '').toLowerCase().includes(q)
-      );
+    if (trimmedSearch) {
+      res = res.filter(c => this.matchesCustomerInMemory(c, trimmedSearch));
     }
     return res.slice(skip, skip + limit).map(c => ({
       ...c,
@@ -2055,48 +2080,25 @@ class ClinicService {
   }
 
   async countCustomers(storeCode?: string, search?: string): Promise<number> {
+    const trimmedSearch = (search || '').trim();
     try {
       const db = await connectToDatabase();
       if (db) {
-        const query: any = {};
-        if (storeCode && storeCode !== 'ALL' && !search) {
-          const aliases = getStoreAliases(storeCode);
-          query.$or = [
-            { firstStoreId: { $in: aliases } },
-            { storeId: { $in: aliases } },
-          ];
-        }
-        if (search) {
-          const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          query.$or = [
-            { name: { $regex: escaped, $options: 'i' } },
-            { mobile: { $regex: escaped, $options: 'i' } },
-            { phone: { $regex: escaped, $options: 'i' } },
-            { customerId: { $regex: escaped, $options: 'i' } },
-            { patientId: { $regex: escaped, $options: 'i' } },
-          ];
-        }
+        const query = this.buildCustomerQuery(storeCode, trimmedSearch);
         return await (Customer as any).countDocuments(query);
       }
     } catch (e) { }
 
     let res = this.customers;
-    if (storeCode && storeCode !== 'ALL' && !search) {
+    if (storeCode && storeCode !== 'ALL' && !trimmedSearch) {
       const aliases = getStoreAliases(storeCode).map(a => a.toUpperCase());
       res = res.filter(c =>
         aliases.includes((c.firstStoreId || '').toUpperCase()) ||
         aliases.includes(((c as any).storeId || '').toUpperCase())
       );
     }
-    if (search) {
-      const q = search.toLowerCase();
-      res = res.filter(c =>
-        c.name.toLowerCase().includes(q) ||
-        (c.mobile || '').includes(q) ||
-        ((c as any).phone || '').includes(q) ||
-        (c.customerId || '').toLowerCase().includes(q) ||
-        ((c as any).patientId || '').toLowerCase().includes(q)
-      );
+    if (trimmedSearch) {
+      res = res.filter(c => this.matchesCustomerInMemory(c, trimmedSearch));
     }
     return res.length;
   }
@@ -2417,7 +2419,7 @@ class ClinicService {
       const db = await connectToDatabase();
       if (db) {
         const docs = await (CustomerPackage as any).find({ customerId }).sort({ createdAt: -1 }).lean();
-        if (docs && docs.length > 0) return docs as any;
+        return (docs || []) as any;
       }
     } catch (e) { }
 
