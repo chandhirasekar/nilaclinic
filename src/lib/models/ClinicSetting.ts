@@ -22,10 +22,12 @@ const ClinicSettingSchema: Schema = new Schema({
   staffCanExport: { type: Boolean, default: false },
   endOfDayEmail: {
     enabled: { type: Boolean, default: false },
-    recipients: { type: [String], default: ['admin@nilaclinic.com'] },
+    recipients: { type: [String], default: ['chandhirasekar76@gmail.com'] },
     sendTime: { type: String, default: '21:30' },
     format: { type: String, enum: ['combined', 'per-store'], default: 'combined' },
     attachExcel: { type: Boolean, default: true },
+    smtpUser: { type: String, default: '' },
+    smtpPass: { type: String, default: '' },
   },
   updatedAt: { type: Date, default: Date.now },
 });

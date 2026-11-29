@@ -90,9 +90,20 @@ function AppointmentsCalendarContent() {
   // MioSalon Appointment Detail Modal Popup
   const [selectedApptForDetails, setSelectedApptForDetails] = useState<IAppointment | null>(null);
 
-  // Time Slot Interval: 15 Mins (Default matching MioSalon) or 30 Mins
+  // Time Slot Interval: loaded from Clinic Settings (15 or 30 Mins)
   const [gridInterval, setGridInterval] = useState<15 | 30>(15);
   const [showColorCodeLegend, setShowColorCodeLegend] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/masters/settings')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.data?.slotInterval) {
+          setGridInterval(Number(data.data.slotInterval) >= 30 ? 30 : 15);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Helper to parse time string (e.g. "10:15 AM") into minutes from midnight
   const parseTimeToMins = (timeStr: string): number => {
@@ -120,10 +131,10 @@ function AppointmentsCalendarContent() {
     }
   }
 
-  // 15-minute slot options for custom booking dropdown
+  // Slot options for custom booking dropdown synchronized with gridInterval
   const bookingTimeSlots: string[] = [];
   for (let hour = 9; hour <= 20; hour++) {
-    for (let minute of [0, 15, 30, 45]) {
+    for (let minute of slotMinutes) {
       if (hour === 20 && minute > 0) break;
       const h12 = hour > 12 ? hour - 12 : hour === 0 ? 12 : hour;
       const ampm = hour >= 12 ? 'PM' : 'AM';

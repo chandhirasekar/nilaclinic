@@ -48,18 +48,23 @@ export async function POST(req: Request) {
       }
     }
 
-    // CR-08: Allow percentage discounts from 0% to 100% inclusive, reject invalid values, and prevent negative totals
+    const maxAllowedPct =
+      String(staffRole || '').toLowerCase() === 'staff'
+        ? Math.min(100, Math.max(0, Number(settings.maxStaffDiscountPercent ?? 100)))
+        : 100;
+
+    // CR-08: Allow percentage discounts from 0% to maxAllowedPct inclusive, reject invalid values, and prevent negative totals
     const sanitizedItems: any[] = [];
     for (const item of items || []) {
       const qty = Math.max(0, Number(item.quantity) || 0);
       const price = Math.max(0, Number(item.price) || 0);
       const rawItemDisc =
         item.discountPercent !== undefined && item.discountPercent !== '' ? Number(item.discountPercent) : 0;
-      if (isNaN(rawItemDisc) || rawItemDisc < 0 || rawItemDisc > 100) {
+      if (isNaN(rawItemDisc) || rawItemDisc < 0 || rawItemDisc > maxAllowedPct) {
         return NextResponse.json(
           {
             success: false,
-            message: `Invalid item discount (${item.discountPercent}%) for "${item.name}". Percentage discounts must be between 0% and 100%.`,
+            message: `Invalid item discount (${item.discountPercent}%) for "${item.name}". Allowed discount range is 0% to ${maxAllowedPct}%.`,
           },
           { status: 400 }
         );
@@ -87,11 +92,25 @@ export async function POST(req: Request) {
       );
     }
 
-    if (billDiscountType === 'percent' && rawBillDiscVal > 100) {
+    if (billDiscountType === 'percent' && rawBillDiscVal > maxAllowedPct) {
       return NextResponse.json(
         {
           success: false,
-          message: `Invalid discount percentage (${rawBillDiscVal}%). Percentage discounts must be between 0% and 100%.`,
+          message: `Invalid discount percentage (${rawBillDiscVal}%). Staff maximum discount is capped at ${maxAllowedPct}%.`,
+        },
+        { status: 400 }
+      );
+    }
+    if (
+      billDiscountType === 'value' &&
+      maxAllowedPct < 100 &&
+      computedSubtotal > 0 &&
+      rawBillDiscVal > Math.round((computedSubtotal * maxAllowedPct) / 100)
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Discount ₹${rawBillDiscVal} exceeds maximum allowed staff discount of ${maxAllowedPct}%.`,
         },
         { status: 400 }
       );

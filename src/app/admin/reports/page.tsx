@@ -49,7 +49,7 @@ export default function ReportsPage() {
       .then((res) => res.json())
       .then((data) => {
         if (data.success) {
-          const staffExportAllowed = data.data?.staffCanExport !== false;
+          const staffExportAllowed = Boolean(data.data?.staffCanExport);
           if (user?.role === 'staff' && !staffExportAllowed) {
             setCanExport(false);
           } else {

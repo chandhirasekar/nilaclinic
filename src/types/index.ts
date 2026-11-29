@@ -126,6 +126,9 @@ export interface IClinicSettings {
     sendTime: string; // e.g. '21:30'
     format: 'combined' | 'per-store';
     attachExcel: boolean;
+    smtpUser?: string;
+    smtpPass?: string;
+    hasSmtpPass?: boolean;
   };
 }
 

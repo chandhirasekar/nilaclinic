@@ -423,25 +423,35 @@ function QuickSalePOSContent() {
     setItems(items.filter((_, idx) => idx !== index));
   };
 
-  // calculations (Section 10 Calculation Rules + CR-08)
+  // calculations (Section 10 Calculation Rules + CR-08 + Clinic Settings Rules)
+  const isStaffUser = user?.role === 'staff';
+  const canEditCatalogPrice = !isStaffUser || Boolean(settings?.staffCanEditPrice);
+  const maxAllowedDiscountPct = isStaffUser
+    ? Math.min(100, Math.max(0, Number(settings?.maxStaffDiscountPercent ?? 100)))
+    : 100;
+
   const subtotal = Math.max(0, items.reduce((sum, it) => sum + (it.total || 0), 0));
 
   const invalidRowDiscount = items.some((it) => {
     const d = Number(it.discountPercent);
-    return isNaN(d) || d < 0 || d > 100;
+    return isNaN(d) || d < 0 || d > maxAllowedDiscountPct;
   });
 
-  // Bill discount (CR-08: 0% to 100% inclusive, reject invalid values, prevent negative totals)
+  // Bill discount (CR-08: 0% to maxAllowedDiscountPct inclusive, prevent negative totals)
   let billDiscountAmount = 0;
   const rawDiscountNum = Number(discountValue);
+  const maxFlatDiscountAllowed =
+    subtotal > 0 ? Math.round((subtotal * maxAllowedDiscountPct) / 100) : 0;
   const invalidBillDiscount =
     discountType === 'percent'
-      ? isNaN(rawDiscountNum) || rawDiscountNum < 0 || rawDiscountNum > 100
-      : isNaN(rawDiscountNum) || rawDiscountNum < 0;
+      ? isNaN(rawDiscountNum) || rawDiscountNum < 0 || rawDiscountNum > maxAllowedDiscountPct
+      : isNaN(rawDiscountNum) ||
+        rawDiscountNum < 0 ||
+        (maxAllowedDiscountPct < 100 && rawDiscountNum > maxFlatDiscountAllowed);
 
   const safeDiscountVal = isNaN(rawDiscountNum) ? 0 : Math.max(0, rawDiscountNum);
   if (discountType === 'percent') {
-    const clampedPct = Math.min(100, safeDiscountVal);
+    const clampedPct = Math.min(maxAllowedDiscountPct, safeDiscountVal);
     billDiscountAmount = Math.round((subtotal * clampedPct) / 100);
   } else {
     billDiscountAmount = Math.min(subtotal, safeDiscountVal);
@@ -558,7 +568,9 @@ function QuickSalePOSContent() {
     const nonZeroModes = Object.entries(finalPayments).filter(([_, amt]) => Number(amt) > 0);
 
     if (invalidRowDiscount || invalidBillDiscount) {
-      alert('Invalid discount percentage. Percentage discounts must be between 0% and 100%, and discount values cannot be negative.');
+      alert(
+        `Invalid discount. Discount percentage must be between 0% and ${maxAllowedDiscountPct}%, and discount values cannot be negative.`
+      );
       return;
     }
 
@@ -1050,8 +1062,14 @@ function QuickSalePOSContent() {
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
             <div className="flex items-center justify-between text-sm font-black text-slate-900 border-b border-slate-100 pb-2.5">
               <span>2. Line Items ({items.length})</span>
-              <span className="text-xs text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                Prices editable per item
+              <span
+                className={`text-xs font-bold px-2 py-0.5 rounded-md border ${
+                  canEditCatalogPrice
+                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                    : 'text-amber-700 bg-amber-50 border-amber-200'
+                }`}
+              >
+                {canEditCatalogPrice ? 'Prices editable per item' : 'Prices locked for Staff (Admin rule)'}
               </span>
             </div>
 
@@ -1103,12 +1121,21 @@ function QuickSalePOSContent() {
                           <input
                             type="number"
                             min="0"
-                            disabled={Boolean(it.isFromPackage)}
+                            disabled={
+                              Boolean(it.isFromPackage) ||
+                              (!canEditCatalogPrice && !it.name.includes('Doctor Consultation'))
+                            }
                             value={it.price === 0 && !it.isFromPackage ? '' : it.price}
                             onChange={(e) => updateItemField(idx, 'price', Math.max(0, Number(e.target.value) || 0))}
                             onFocus={(e) => e.target.select()}
                             placeholder="0"
-                            title={it.isFromPackage ? 'Package redemption sitting is ₹0' : 'Click to edit item price'}
+                            title={
+                              it.isFromPackage
+                                ? 'Package redemption sitting is ₹0'
+                                : !canEditCatalogPrice && !it.name.includes('Doctor Consultation')
+                                  ? 'Price editing for Staff is disabled in Clinic Settings'
+                                  : 'Click to edit item price'
+                            }
                             className="w-24 text-right bg-white border border-slate-300 hover:border-emerald-500 focus:border-emerald-500 rounded-lg py-1 px-2 font-bold text-sm text-slate-900 shadow-2xs focus:ring-2 focus:ring-emerald-500/20 outline-none disabled:opacity-60 disabled:bg-slate-100 transition-colors"
                           />
                         </td>
@@ -1116,7 +1143,7 @@ function QuickSalePOSContent() {
                           <input
                             type="number"
                             min={0}
-                            max={100}
+                            max={maxAllowedDiscountPct}
                             step="any"
                             value={it.discountPercent ?? 0}
                             onChange={(e) => {
@@ -1124,7 +1151,8 @@ function QuickSalePOSContent() {
                               updateItemField(idx, 'discountPercent', isNaN(raw) ? 0 : raw);
                             }}
                             className={`w-16 text-center bg-slate-50 border rounded-lg py-1 text-sm font-semibold ${
-                              (Number(it.discountPercent) || 0) < 0 || (Number(it.discountPercent) || 0) > 100
+                              (Number(it.discountPercent) || 0) < 0 ||
+                              (Number(it.discountPercent) || 0) > maxAllowedDiscountPct
                                 ? 'border-rose-500 bg-rose-50 text-rose-700'
                                 : 'border-slate-200'
                             }`}
@@ -1220,10 +1248,10 @@ function QuickSalePOSContent() {
                 <input
                   type="number"
                   min={0}
-                  max={discountType === 'percent' ? 100 : subtotal}
+                  max={discountType === 'percent' ? maxAllowedDiscountPct : maxFlatDiscountAllowed}
                   step="any"
                   value={discountValue === 0 ? '' : discountValue}
-                  placeholder={discountType === 'percent' ? '0 - 100%' : 'e.g. ₹500'}
+                  placeholder={discountType === 'percent' ? `0 - ${maxAllowedDiscountPct}%` : 'e.g. ₹500'}
                   onChange={(e) => {
                     const val = e.target.value === '' ? 0 : Number(e.target.value);
                     if (discountType === 'percent') {
@@ -1239,11 +1267,11 @@ function QuickSalePOSContent() {
               </div>
               {invalidBillDiscount || invalidRowDiscount ? (
                 <span className="text-xs text-rose-600 block font-bold">
-                  Discount percentage must be between 0% and 100% (no negative values).
+                  Discount must be within 0% – {maxAllowedDiscountPct}% (Max ₹{maxFlatDiscountAllowed.toLocaleString('en-IN')}).
                 </span>
               ) : (
                 <span className="text-xs text-slate-500 block font-medium">
-                  Allowed percentage discount: <strong>0% – 100%</strong> (Max ₹{subtotal.toLocaleString('en-IN')})
+                  Allowed discount: <strong>0% – {maxAllowedDiscountPct}%</strong> (Max ₹{maxFlatDiscountAllowed.toLocaleString('en-IN')})
                 </span>
               )}
             </div>

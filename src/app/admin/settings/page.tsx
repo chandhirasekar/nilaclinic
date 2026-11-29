@@ -12,12 +12,14 @@ import {
   Plus,
   CheckCircle2,
 } from 'lucide-react';
+import { useSWRConfig } from 'swr';
 import { IClinicSettings, IPaymentMode } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function SettingsMasterPage() {
   const { user } = useClinic();
+  const { mutate } = useSWRConfig();
   const [settings, setSettings] = useState<IClinicSettings | null>(null);
   const [paymentModes, setPaymentModes] = useState<IPaymentMode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,6 +29,14 @@ export default function SettingsMasterPage() {
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isAddingMode, setIsAddingMode] = useState(false);
   const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
+  const [editSmtpPass, setEditSmtpPass] = useState(false);
+  const [smtpPassInput, setSmtpPassInput] = useState('');
+  const [emailStatus, setEmailStatus] = useState<{
+    ok: boolean;
+    message: string;
+    requiresSmtpConfig?: boolean;
+  } | null>(null);
+  const isAdmin = user?.role === 'admin';
 
   const loadSettingsAndModes = async () => {
     setLoading(true);
@@ -56,13 +66,29 @@ export default function SettingsMasterPage() {
 
     setIsSavingSettings(true);
     try {
+      const payload: IClinicSettings = {
+        ...settings,
+        endOfDayEmail: {
+          ...settings.endOfDayEmail,
+          ...(isAdmin && editSmtpPass && smtpPassInput.trim()
+            ? { smtpPass: smtpPassInput.trim() }
+            : {}),
+        },
+      };
       const res = await fetch('/api/masters/settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(user?.role ? { 'x-user-role': user.role } : {}),
+        },
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (data.success) {
+        if (data.data) setSettings(data.data);
+        setEditSmtpPass(false);
+        setSmtpPassInput('');
+        mutate('/api/masters/settings');
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 2500);
       } else {
@@ -93,6 +119,7 @@ export default function SettingsMasterPage() {
       const data = await res.json();
       if (data.success) {
         setNewModeName('');
+        mutate('/api/masters/payment-modes');
         await loadSettingsAndModes();
       } else {
         alert(data.message || 'Failed to add payment mode');
@@ -332,7 +359,7 @@ export default function SettingsMasterPage() {
               <label className="block font-bold text-slate-800 mb-1">Recipients (Comma-separated)</label>
               <input
                 type="text"
-                placeholder="admin@nilaclinic.com, doctor@nilaclinic.com"
+                placeholder="chandhirasekar76@gmail.com"
                 value={(settings.endOfDayEmail?.recipients || []).join(', ')}
                 onChange={(e) =>
                   setSettings({
@@ -401,41 +428,132 @@ export default function SettingsMasterPage() {
                 </select>
               </div>
             </div>
+
+            {/* Admin-only SMTP_PASS with Edit Checkbox & Star Mask */}
+            <div className="sm:col-span-2 pt-1">
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center space-x-2">
+                  <label className="block font-bold text-slate-800">SMTP_PASS (Gmail App Password)</label>
+                  <span
+                    className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                      settings.endOfDayEmail?.hasSmtpPass
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {settings.endOfDayEmail?.hasSmtpPass ? 'Configured' : 'Not Configured'}
+                  </span>
+                </div>
+
+                {isAdmin ? (
+                  <label className="flex items-center space-x-1.5 text-xs font-bold text-indigo-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editSmtpPass}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setEditSmtpPass(checked);
+                        if (!checked) setSmtpPassInput('');
+                      }}
+                      className="h-3.5 w-3.5 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                    />
+                    <span>Edit</span>
+                  </label>
+                ) : (
+                  <span className="text-[11px] font-semibold text-slate-400">Admin Only</span>
+                )}
+              </div>
+
+              {isAdmin && editSmtpPass ? (
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Enter 16-char Gmail App Password"
+                  value={smtpPassInput}
+                  onChange={(e) => setSmtpPassInput(e.target.value)}
+                  className="w-full px-3.5 py-2 bg-white border border-indigo-300 rounded-xl text-sm font-mono font-medium focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              ) : (
+                <input
+                  type="text"
+                  readOnly
+                  disabled
+                  value={settings.endOfDayEmail?.hasSmtpPass ? '****************' : 'Not configured'}
+                  className="w-full px-3.5 py-2 bg-slate-100 border border-slate-200 rounded-xl text-sm font-mono font-bold tracking-widest text-slate-500 cursor-not-allowed"
+                />
+              )}
+            </div>
           </div>
 
-          <div className="pt-2 flex items-center justify-between border-t border-slate-100">
-            <span className="text-xs text-slate-600 font-medium">
-              Covers gross sales, discounts, net collections, payment mode split, bills count, and appointments.
-            </span>
-            <ButtonLoader
-              type="button"
-              isLoading={isSendingTestEmail}
-              loadingText="Sending Test Email..."
-              onClick={async () => {
-                if (isSendingTestEmail) return;
-                setIsSendingTestEmail(true);
-                try {
-                  const res = await fetch('/api/reports/daily-email', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ isTest: true }),
-                  });
-                  const d = await res.json();
-                  if (d.success) {
-                    alert(`Test Email Dispatched Successfully!\nRecipients: ${d.recipients?.join(', ')}\nNet Sales: ₹${d.summary?.totalNetSales}\nBills Settled: ${d.summary?.totalBills}`);
-                  } else {
-                    alert(d.message || 'Error triggering test email');
+          <div className="pt-2 space-y-2 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-600 font-medium">
+                Covers gross sales, discounts, net collections, payment mode split, bills count, and appointments.
+              </span>
+              <ButtonLoader
+                type="button"
+                isLoading={isSendingTestEmail}
+                loadingText="Sending Test Email..."
+                onClick={async () => {
+                  if (isSendingTestEmail) return;
+                  setIsSendingTestEmail(true);
+                  setEmailStatus(null);
+                  try {
+                    const activeRecipients =
+                      settings.endOfDayEmail?.recipients && settings.endOfDayEmail.recipients.length > 0
+                        ? settings.endOfDayEmail.recipients
+                        : ['chandhirasekar76@gmail.com'];
+                    const res = await fetch('/api/reports/daily-email', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        isTest: true,
+                        recipients: activeRecipients,
+                        ...(isAdmin && editSmtpPass && smtpPassInput.trim()
+                          ? { smtpPass: smtpPassInput.trim() }
+                          : {}),
+                      }),
+                    });
+                    const d = await res.json();
+                    if (d.success) {
+                      setEmailStatus({
+                        ok: true,
+                        message: `Sent to ${d.recipients?.join(', ')} (Net Sales: ₹${d.summary?.totalNetSales ?? 0}, Bills: ${d.summary?.totalBills ?? 0})`,
+                      });
+                    } else {
+                      setEmailStatus({
+                        ok: false,
+                        requiresSmtpConfig: Boolean(d.requiresSmtpConfig),
+                        message: d.message || 'Error triggering test email',
+                      });
+                    }
+                  } catch (err) {
+                    setEmailStatus({ ok: false, message: 'Failed to trigger test email request.' });
+                  } finally {
+                    setIsSendingTestEmail(false);
                   }
-                } catch (err) {
-                  alert('Failed to send test email');
-                } finally {
-                  setIsSendingTestEmail(false);
-                }
-              }}
-              className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs sm:text-sm border border-indigo-200 cursor-pointer"
-            >
-              Send Test Email Now
-            </ButtonLoader>
+                }}
+                className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs sm:text-sm border border-indigo-200 cursor-pointer whitespace-nowrap"
+              >
+                Send Test Email Now
+              </ButtonLoader>
+            </div>
+            {emailStatus && (
+              <div
+                className={`p-3 rounded-xl text-xs font-medium border ${
+                  emailStatus.ok
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-50 text-amber-900 border-amber-200'
+                }`}
+              >
+                <div>{emailStatus.message}</div>
+                {emailStatus.requiresSmtpConfig && (
+                  <div className="mt-1 font-mono text-[11px] text-amber-800">
+                    Add SMTP_USER=chandhirasekar76@gmail.com and SMTP_PASS=&lt;16-char Gmail App Password&gt; in .env.local to deliver live emails.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

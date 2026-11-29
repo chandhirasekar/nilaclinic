@@ -519,7 +519,7 @@ class ClinicService {
     staffCanExport: true,
     endOfDayEmail: {
       enabled: true,
-      recipients: ['admin@nilaclinic.com', 'accounts@nilaclinic.com'],
+      recipients: ['chandhirasekar76@gmail.com'],
       sendTime: '21:30',
       format: 'combined',
       attachExcel: true,
@@ -1871,31 +1871,92 @@ class ClinicService {
   }
 
   // ================= CLINIC SETTINGS MASTER (M2) =================
-  async getSettings(): Promise<IClinicSettings> {
+  private sanitizeSettings(raw: any): IClinicSettings {
+    const mergedEndOfDay = {
+      ...this.clinicSettings.endOfDayEmail,
+      ...(raw?.endOfDayEmail || {}),
+    };
+    const hasDbPass = Boolean((mergedEndOfDay.smtpPass || '').trim());
+    const hasEnvPass = Boolean((process.env.SMTP_PASS || process.env.EMAIL_PASS || '').trim());
+    const { smtpPass: _secretPass, ...safeEndOfDay } = mergedEndOfDay;
+    return {
+      ...this.clinicSettings,
+      ...(raw || {}),
+      _id: raw?._id?.toString(),
+      endOfDayEmail: {
+        ...safeEndOfDay,
+        smtpUser: safeEndOfDay.smtpUser || (process.env.SMTP_USER || process.env.EMAIL_USER || '').trim(),
+        hasSmtpPass: hasDbPass || hasEnvPass,
+      },
+    } as IClinicSettings;
+  }
+
+  async getSettingsWithSecrets(): Promise<IClinicSettings> {
     try {
       const db = await connectToDatabase();
       if (db) {
-        const doc = await (ClinicSetting as any).findOne().lean();
-        if (doc) return doc as any;
+        const doc = await (ClinicSetting as any)
+          .findOne({ clinicName: { $exists: true } })
+          .sort({ updatedAt: -1 })
+          .lean();
+        if (doc) {
+          return {
+            ...this.clinicSettings,
+            ...doc,
+            _id: doc._id?.toString(),
+            endOfDayEmail: {
+              ...this.clinicSettings.endOfDayEmail,
+              ...(doc.endOfDayEmail || {}),
+            },
+          } as any;
+        }
       }
     } catch (e) { }
     return this.clinicSettings;
   }
 
+  async getSettings(): Promise<IClinicSettings> {
+    const full = await this.getSettingsWithSecrets();
+    return this.sanitizeSettings(full);
+  }
+
   async updateSettings(updates: Partial<IClinicSettings>): Promise<IClinicSettings> {
+    const { _id, __v, ...safeUpdates } = (updates || {}) as any;
+    safeUpdates.updatedAt = new Date();
+
+    // Preserve stored smtpPass unless a new non-empty value is explicitly provided
+    if (safeUpdates.endOfDayEmail) {
+      const current = await this.getSettingsWithSecrets();
+      const { hasSmtpPass: _ignoredFlag, ...incomingEmail } = safeUpdates.endOfDayEmail;
+      const incomingPass = typeof incomingEmail.smtpPass === 'string' ? incomingEmail.smtpPass.trim() : '';
+      safeUpdates.endOfDayEmail = {
+        ...current.endOfDayEmail,
+        ...incomingEmail,
+        smtpPass: incomingPass || current.endOfDayEmail?.smtpPass || '',
+      };
+    }
+
     try {
       const db = await connectToDatabase();
       if (db) {
-        const doc = await (ClinicSetting as any).findOneAndUpdate({}, updates, { new: true, upsert: true }).lean();
+        const doc = await (ClinicSetting as any)
+          .findOneAndUpdate(
+            { clinicName: { $exists: true } },
+            { $set: safeUpdates },
+            { new: true, upsert: true, setDefaultsOnInsert: true }
+          )
+          .lean();
         if (doc) {
-          this.clinicSettings = { ...this.clinicSettings, ...updates };
-          return doc as any;
+          this.clinicSettings = { ...this.clinicSettings, ...safeUpdates };
+          return this.sanitizeSettings(doc);
         }
       }
-    } catch (e) { }
+    } catch (e) {
+      console.error('updateSettings error:', e);
+    }
 
-    this.clinicSettings = { ...this.clinicSettings, ...updates };
-    return this.clinicSettings;
+    this.clinicSettings = { ...this.clinicSettings, ...safeUpdates };
+    return this.sanitizeSettings(this.clinicSettings);
   }
 
   // ================= CUSTOMERS MASTER (M3 - Shared across stores) =================

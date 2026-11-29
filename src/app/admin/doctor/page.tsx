@@ -87,6 +87,7 @@ export default function DoctorPanelPage() {
   const [catalogProducts, setCatalogProducts] = useState<IProduct[]>([]);
   const [activeMedSuggestIdx, setActiveMedSuggestIdx] = useState<number | null>(null);
   const [highlightedSuggestIdx, setHighlightedSuggestIdx] = useState<number>(0);
+  const [sharingOfCaseNotes, setSharingOfCaseNotes] = useState<boolean>(true);
 
   const isFetchingVisitsRef = useRef(false);
   const latestRequestIdRef = useRef(0);
@@ -144,6 +145,17 @@ export default function DoctorPanelPage() {
       })
       .catch(() => {});
   }, [selectedStore, isInitialized]);
+
+  useEffect(() => {
+    fetch('/api/masters/settings')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.data) {
+          setSharingOfCaseNotes(data.data.sharingOfCaseNotes !== false);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Stop camera stream cleanly on unmount or close
   const stopCameraStream = () => {
@@ -266,10 +278,11 @@ export default function DoctorPanelPage() {
     setLoadingConsultations(true);
 
     try {
+      const historyStoreScope = sharingOfCaseNotes ? 'ALL' : selectedStore;
       const [custRes, patientVisitsRes] = await Promise.all([
         fetch(`/api/customers?search=${encodeURIComponent(visit.patientPhone || visit.patientName)}`),
         fetch(
-          `/api/visits?storeCode=ALL&patientId=${encodeURIComponent(visit.patientId)}&patientPhone=${encodeURIComponent(visit.patientPhone || '')}`
+          `/api/visits?storeCode=${historyStoreScope}&patientId=${encodeURIComponent(visit.patientId)}&patientPhone=${encodeURIComponent(visit.patientPhone || '')}`
         ),
       ]);
 
