@@ -13,11 +13,21 @@ export async function GET(req: Request) {
     const unreadOnly = searchParams.get('unread') === 'true';
     const todayOnly = searchParams.get('todayOnly') === 'true';
     const dateParam = searchParams.get('date') || undefined;
+    const unbilledOnly = searchParams.get('unbilledOnly') === 'true';
+    const summaryOnly = searchParams.get('summaryOnly') === 'true';
+    const limitParam = searchParams.get('limit');
+    const limit = limitParam ? Number(limitParam) : undefined;
+    const targetYMD = todayOnly || dateParam ? dateParam || getLocalDateString(new Date()) : undefined;
 
-    let visits = await clinicService.getVisits(storeCode, doctorId, status);
+    let visits = await clinicService.getVisits(storeCode, doctorId, status, {
+      todayYMD: targetYMD,
+      unbilledOnly,
+      unreadOnly,
+      summaryOnly,
+      limit: Number.isFinite(limit) ? limit : undefined,
+    });
 
-    if (todayOnly || dateParam) {
-      const targetYMD = dateParam || getLocalDateString(new Date());
+    if (targetYMD) {
       visits = visits.filter((v) => {
         const ts = v.consultedAt || v.createdAt;
         if (!ts) return false;
@@ -25,6 +35,9 @@ export async function GET(req: Request) {
         if (isNaN(d.getTime())) return false;
         return getLocalDateString(d) === targetYMD;
       });
+    }
+    if (unbilledOnly) {
+      visits = visits.filter((v) => !v.billId);
     }
 
     if (patientId || patientPhone) {
@@ -242,6 +255,7 @@ export async function PUT(req: Request) {
       status,
       caseNotes,
       prescriptionText,
+      prescribedProducts,
       patientReview,
       prescriptionImage,
       clinicalImages,
@@ -265,6 +279,7 @@ export async function PUT(req: Request) {
     const isEditingClinicalFields =
       caseNotes !== undefined ||
       prescriptionText !== undefined ||
+      prescribedProducts !== undefined ||
       patientReview !== undefined ||
       prescriptionImage !== undefined ||
       clinicalImages !== undefined ||
@@ -305,6 +320,7 @@ export async function PUT(req: Request) {
     if (status && existingVisit.status !== 'Done') updates.status = status;
     if (caseNotes !== undefined) updates.caseNotes = caseNotes;
     if (prescriptionText !== undefined) updates.prescriptionText = prescriptionText;
+    if (Array.isArray(prescribedProducts)) updates.prescribedProducts = prescribedProducts;
     if (patientReview !== undefined) updates.patientReview = patientReview;
     if (doctorId !== undefined) {
       updates.doctorId = doctorId;

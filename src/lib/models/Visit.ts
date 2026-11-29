@@ -15,6 +15,20 @@ const VisitSchema: Schema = new Schema({
   status: { type: String, enum: ['Waiting', 'In consultation', 'Done'], default: 'Waiting', index: true },
   caseNotes: { type: String },
   prescriptionText: { type: String },
+  prescribedProducts: {
+    type: [
+      {
+        productId: { type: String },
+        productName: { type: String, required: true },
+        dosage: { type: String },
+        frequency: { type: String },
+        duration: { type: String },
+        instructions: { type: String },
+        quantity: { type: Number, default: 1 },
+      },
+    ],
+    default: [],
+  },
   patientReview: { type: String, default: '' },
   prescriptionImage: { type: String },
   clinicalImages: {
@@ -49,8 +63,9 @@ const VisitSchema: Schema = new Schema({
   consultedAt: { type: Date },
 });
 
-// ESR Compound Indexes for Queue, Doctor workbench, and Patient History
+// ESR Compound Indexes for Queue, Doctor workbench, POS Recent Activity, and Patient History
 VisitSchema.index({ storeId: 1, status: 1, createdAt: -1 });
+VisitSchema.index({ storeId: 1, status: 1, consultedAt: -1 });
 VisitSchema.index({ doctorId: 1, status: 1, createdAt: -1 });
 VisitSchema.index({ patientId: 1, createdAt: -1 });
 

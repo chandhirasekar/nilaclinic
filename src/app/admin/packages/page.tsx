@@ -171,6 +171,10 @@ export default function PackagesPage() {
 
     setIsCreatingPackage(true);
     try {
+      const targetStores =
+        availableStores.length > 0
+          ? availableStores
+          : [selectedStore && selectedStore !== 'ALL' ? selectedStore : 'ALL'];
       const res = await fetch('/api/packages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -180,13 +184,17 @@ export default function PackagesPage() {
           services: selectedServices,
           price: Number(packagePrice),
           validityDays: Number(validityDays),
-          availableStores,
+          availableStores: targetStores,
         }),
       });
       const data = await res.json();
       if (data.success) {
         setShowCreateModal(false);
         setPackageName('');
+        setPackageType('Fixed');
+        setPackagePrice(5000);
+        setValidityDays(180);
+        setAvailableStores(['ALL']);
         setSelectedServices([]);
         await loadData();
       } else {

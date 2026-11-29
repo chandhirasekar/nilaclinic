@@ -52,7 +52,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     if (typeof document !== 'undefined' && document.hidden) return;
     isAlertFetchingRef.current = true;
     try {
-      const res = await fetch(`/api/visits?storeCode=${selectedStore}&doctorId=${user._id || user.email}&status=Waiting`);
+      const res = await fetch(`/api/visits?storeCode=${selectedStore}&doctorId=${user._id || user.email}&status=Waiting&summaryOnly=true`);
       const data = await res.json();
       if (data.success) {
         setUnreadDoctorVisits(data.unreadCount || 0);

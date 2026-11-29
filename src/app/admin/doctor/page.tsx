@@ -26,13 +26,14 @@ import {
   Loader2,
   Package,
 } from 'lucide-react';
-import { IVisit, ICustomer, IClinicalImage, IProduct } from '@/types';
+import { IVisit, ICustomer, IClinicalImage, IProduct, IPrescribedProduct } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 interface IPrescriptionRow {
+  productId?: string;
   medicineName: string;
   dosage: string;
   frequency: string;
@@ -190,7 +191,19 @@ export default function DoctorPanelPage() {
     let loadedFollowUp = '';
     const pText = visit.prescriptionText || '';
 
-    if (pText.includes('MEDICATIONS:')) {
+    if (Array.isArray(visit.prescribedProducts) && visit.prescribedProducts.length > 0) {
+      for (const item of visit.prescribedProducts) {
+        if (!item?.productName?.trim()) continue;
+        loadedMeds.push({
+          productId: item.productId,
+          medicineName: item.productName.trim(),
+          dosage: item.dosage || '',
+          frequency: item.frequency || '1-0-1',
+          duration: item.duration || '5 days',
+          instructions: item.instructions || 'After food',
+        });
+      }
+    } else if (pText.includes('MEDICATIONS:')) {
       const medsSection = pText.split(/SPECIAL INSTRUCTIONS:|FOLLOW-UP & LIFESTYLE:/i)[0];
       const lines = medsSection.replace('MEDICATIONS:', '').trim().split('\n');
       for (const line of lines) {
@@ -616,6 +629,7 @@ export default function DoctorPanelPage() {
 
   const handleSelectProductSuggestion = (rowIndex: number, prod: IProduct) => {
     const updated = [...prescriptionRows];
+    updated[rowIndex].productId = prod._id ? String(prod._id) : undefined;
     updated[rowIndex].medicineName = prod.name;
     if (!updated[rowIndex].dosage.trim() && prod.volume && prod.volume > 0) {
       updated[rowIndex].dosage = `${prod.volume} ${prod.unit || ''}`.trim();
@@ -636,6 +650,11 @@ export default function DoctorPanelPage() {
   const handleUpdateMedicineRow = (index: number, field: keyof IPrescriptionRow, val: string) => {
     const updated = [...prescriptionRows];
     updated[index][field] = val;
+    if (field === 'medicineName') {
+      const normalized = val.trim().toLowerCase();
+      const exact = catalogProducts.find((p) => p.name.trim().toLowerCase() === normalized);
+      updated[index].productId = exact?._id ? String(exact._id) : undefined;
+    }
     setPrescriptionRows(updated);
   };
 
@@ -660,8 +679,24 @@ export default function DoctorPanelPage() {
 
     setSubmitting(true);
 
-    const structuredMedsText = prescriptionRows
-      .filter((r) => r.medicineName.trim() !== '')
+    const nonEmptyRows = prescriptionRows.filter((r) => r.medicineName.trim() !== '');
+    const prescribedProducts: IPrescribedProduct[] = nonEmptyRows.map((r) => {
+      const nameTrimmed = r.medicineName.trim();
+      const matched =
+        (r.productId && catalogProducts.find((p) => String(p._id) === String(r.productId))) ||
+        catalogProducts.find((p) => p.name.trim().toLowerCase() === nameTrimmed.toLowerCase());
+      return {
+        productId: matched?._id ? String(matched._id) : r.productId,
+        productName: matched ? matched.name : nameTrimmed,
+        dosage: r.dosage.trim(),
+        frequency: r.frequency.trim(),
+        duration: r.duration.trim(),
+        instructions: r.instructions.trim(),
+        quantity: 1,
+      };
+    });
+
+    const structuredMedsText = nonEmptyRows
       .map(
         (r, idx) =>
           `${idx + 1}. ${r.medicineName.trim()} [${r.dosage}] — ${r.frequency} for ${r.duration} (${r.instructions})`
@@ -688,6 +723,7 @@ export default function DoctorPanelPage() {
         visitId: selectedVisit._id || selectedVisit.visitId,
         caseNotes: fullCaseNotes,
         prescriptionText: fullPrescription,
+        prescribedProducts,
         patientReview: patientReview.trim(),
         clinicalImages: visitImages,
       };

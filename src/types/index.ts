@@ -325,6 +325,16 @@ export interface IPrescriptionAuditEntry {
   changedFields: string[];
 }
 
+export interface IPrescribedProduct {
+  productId?: string;
+  productName: string;
+  dosage?: string;
+  frequency?: string;
+  duration?: string;
+  instructions?: string;
+  quantity?: number;
+}
+
 export interface IVisit {
   _id?: any;
   visitId: string;
@@ -338,6 +348,7 @@ export interface IVisit {
   status: 'Waiting' | 'In consultation' | 'Done';
   caseNotes?: string;
   prescriptionText?: string;
+  prescribedProducts?: IPrescribedProduct[];
   patientReview?: string;
   prescriptionImage?: string;
   clinicalImages?: IClinicalImage[];

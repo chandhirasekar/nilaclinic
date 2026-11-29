@@ -2327,16 +2327,20 @@ class ClinicService {
       if (db) {
         const query: any = { isActive: true };
         if (storeCode && storeCode !== 'ALL') {
-          query.$or = [{ availableStores: 'ALL' }, { availableStores: storeCode.toUpperCase() }];
+          const aliases = getStoreAliases(storeCode);
+          query.$or = [{ availableStores: 'ALL' }, { availableStores: { $in: aliases } }];
         }
         const docs = await (PackageMaster as any).find(query).sort({ price: 1 }).lean();
-        if (docs && docs.length > 0) return docs as any;
+        return (docs || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
       }
-    } catch (e) { }
+    } catch (e) {
+      console.error('Error fetching packages from MongoDB:', e);
+    }
 
     if (!storeCode || storeCode === 'ALL') return this.packages.filter(p => p.isActive);
+    const aliases = getStoreAliases(storeCode).map(a => a.toUpperCase());
     return this.packages.filter(
-      p => p.isActive && (p.availableStores.includes('ALL') || p.availableStores.includes(storeCode.toUpperCase()))
+      p => p.isActive && (p.availableStores.includes('ALL') || p.availableStores.some(s => aliases.includes(s.toUpperCase())))
     );
   }
 
@@ -2344,8 +2348,9 @@ class ClinicService {
     try {
       const db = await connectToDatabase();
       if (db) {
+        if (!mongoose.isValidObjectId(id)) return null;
         const doc = await (PackageMaster as any).findById(id).lean();
-        if (doc) return doc as any;
+        return doc ? ({ ...doc, _id: doc._id?.toString() } as any) : null;
       }
     } catch (e) { }
     return this.packages.find(p => p._id === id) || null;
@@ -2366,7 +2371,7 @@ class ClinicService {
       price,
       valuePerSitting,
       validityDays: data.validityDays || 180,
-      availableStores: data.availableStores || ['ALL'],
+      availableStores: data.availableStores && data.availableStores.length > 0 ? data.availableStores : ['ALL'],
       isActive: true,
     };
 
@@ -2377,7 +2382,6 @@ class ClinicService {
         const doc = await (PackageMaster as any).create(pkgData);
         const saved = doc.toObject();
         saved._id = saved._id.toString();
-        this.packages.push(saved);
         return saved;
       }
     } catch (e) {
@@ -2392,12 +2396,9 @@ class ClinicService {
     try {
       const db = await connectToDatabase();
       if (db) {
+        if (!mongoose.isValidObjectId(id)) return null;
         const doc = await (PackageMaster as any).findByIdAndUpdate(id, updates, { new: true }).lean();
-        if (doc) {
-          const idx = this.packages.findIndex(p => p._id === id);
-          if (idx !== -1) this.packages[idx] = { ...this.packages[idx], ...updates };
-          return doc as any;
-        }
+        return doc ? ({ ...doc, _id: doc._id?.toString() } as any) : null;
       }
     } catch (e) { }
 
@@ -2842,20 +2843,23 @@ class ClinicService {
   }
 
   // ================= DOCTOR CLINICAL PANEL & VISITS (M7 - Phase 2) =================
-  async getVisits(storeCode?: string, doctorId?: string, status?: string): Promise<IVisit[]> {
+  async getVisits(
+    storeCode?: string,
+    doctorId?: string,
+    status?: string,
+    options?: {
+      todayYMD?: string;
+      unbilledOnly?: boolean;
+      unreadOnly?: boolean;
+      summaryOnly?: boolean;
+      limit?: number;
+    }
+  ): Promise<IVisit[]> {
     try {
       const db = await connectToDatabase();
       if (db) {
-        // Enforce clean state by removing mock dummy visits from database
-        await (Visit as any).deleteMany({
-          $or: [
-            { visitId: { $in: ['VIS-1001', 'VIS-1002', 'VIS-1003', 'VIS-1004', 'VIS-1005'] } },
-            { patientName: { $in: ['Priya Sharma', 'Deepa Lakshmi', 'Sangeetha Mohan', 'Karthik Subramanian', 'Meena Kumari'] } },
-            { isDummyData: true },
-          ],
-        });
-
         const query: any = {};
+        const andClauses: any[] = [];
         if (storeCode && storeCode !== 'ALL') {
           query.storeId = { $in: getStoreAliases(storeCode) };
         }
@@ -2877,31 +2881,30 @@ class ClinicService {
           } else {
             try {
               const isValidOid = mongoose.isValidObjectId ? mongoose.isValidObjectId(docIdTrim) : false;
-              const docUser = await (User as any).findOne({
-                $or: [
-                  ...(isValidOid ? [{ _id: docIdTrim }] : []),
-                  { email: docIdTrim },
-                  { name: docIdTrim },
-                  { username: docIdTrim },
-                ],
-              }).lean();
+              const [docUser, docStaff] = await Promise.all([
+                (User as any).findOne({
+                  $or: [
+                    ...(isValidOid ? [{ _id: docIdTrim }] : []),
+                    { email: docIdTrim },
+                    { name: docIdTrim },
+                    { username: docIdTrim },
+                  ],
+                }).select('_id email name').lean(),
+                (Staff as any).findOne({
+                  $or: [
+                    ...(isValidOid ? [{ _id: docIdTrim }] : []),
+                    { email: docIdTrim },
+                    { name: docIdTrim },
+                    { mobile: docIdTrim },
+                  ],
+                }).select('_id email name').lean(),
+              ]);
 
               if (docUser) {
                 if (docUser._id) docIds.push(docUser._id.toString());
                 if (docUser.email) docIds.push(docUser.email);
                 if (docUser.name) docNames.push(docUser.name);
               }
-
-              // Also search Staff collection
-              const docStaff = await (Staff as any).findOne({
-                $or: [
-                  ...(isValidOid ? [{ _id: docIdTrim }] : []),
-                  { email: docIdTrim },
-                  { name: docIdTrim },
-                  { mobile: docIdTrim },
-                ],
-              }).lean();
-
               if (docStaff) {
                 if (docStaff._id) docIds.push(docStaff._id.toString());
                 if (docStaff.email) docIds.push(docStaff.email);
@@ -2923,13 +2926,50 @@ class ClinicService {
             { doctorId: { $regex: new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } }
           ]);
 
-          query.$or = [
-            { doctorId: { $in: docIds } },
-            ...nameQueries,
-          ];
+          andClauses.push({
+            $or: [
+              { doctorId: { $in: docIds } },
+              ...nameQueries,
+            ],
+          });
         }
         if (status) query.status = status;
-        const docs = await (Visit as any).find(query).sort({ createdAt: -1 }).lean();
+        if (options?.unreadOnly) {
+          query.isReadByDoctor = { $ne: true };
+        }
+        if (options?.unbilledOnly) {
+          andClauses.push({
+            $or: [{ billId: { $exists: false } }, { billId: null }, { billId: '' }],
+          });
+        }
+        if (options?.todayYMD && /^\d{4}-\d{2}-\d{2}$/.test(options.todayYMD)) {
+          const [y, m, d] = options.todayYMD.split('-').map(Number);
+          const dayStart = new Date(y, m - 1, d, 0, 0, 0, 0);
+          const dayEnd = new Date(y, m - 1, d, 23, 59, 59, 999);
+          andClauses.push({
+            $or: [
+              { consultedAt: { $gte: dayStart, $lte: dayEnd } },
+              { consultedAt: { $exists: false }, createdAt: { $gte: dayStart, $lte: dayEnd } },
+              { consultedAt: null, createdAt: { $gte: dayStart, $lte: dayEnd } },
+            ],
+          });
+        }
+        if (andClauses.length === 1) {
+          query.$or = andClauses[0].$or;
+        } else if (andClauses.length > 1) {
+          query.$and = andClauses;
+        }
+
+        let dbQuery = (Visit as any).find(query).sort({ consultedAt: -1, createdAt: -1 });
+        if (options?.summaryOnly) {
+          dbQuery = dbQuery.select(
+            'visitId consultationNumber patientId patientName patientPhone storeId doctorId doctorName status caseNotes prescriptionText prescribedProducts isReadByDoctor billId createdAt consultedAt'
+          );
+        }
+        if (options?.limit && options.limit > 0) {
+          dbQuery = dbQuery.limit(options.limit);
+        }
+        const docs = await dbQuery.lean();
         if (docs && docs.length > 0) {
           return docs.map((d: any) => ({ ...d, _id: d._id?.toString() }));
         }
