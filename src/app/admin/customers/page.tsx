@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Plus, Search, Phone, Mail, User, AlertTriangle, Building2, CreditCard, X, MapPin } from 'lucide-react';
+import { Plus, Search, Phone, Mail, User, AlertTriangle, Building2, CreditCard, X, MapPin, Trash2 } from 'lucide-react';
 import { ICustomer } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
 import { useDebounce } from '@/hooks/useDebounce';
@@ -22,6 +22,7 @@ export default function CustomersCRMPage() {
   const [showModal, setShowModal] = useState(false);
   const [duplicateError, setDuplicateError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(null);
 
   const [newCustomer, setNewCustomer] = useState({
     name: '',
@@ -103,6 +104,36 @@ export default function CustomersCRMPage() {
       setDuplicateError('Failed to register customer');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteCustomer = async (c: ICustomer) => {
+    const targetId = String(c._id || c.customerId);
+    if (!targetId || deletingCustomerId) return;
+
+    const confirmed = window.confirm(
+      `Delete patient CRM entry "${c.name}" (${c.customerId})?`
+    );
+    if (!confirmed) return;
+
+    setDeletingCustomerId(targetId);
+    try {
+      const res = await fetch(`/api/customers?id=${encodeURIComponent(targetId)}`, {
+        method: 'DELETE',
+        headers: {
+          ...(user?.role ? { 'x-user-role': user.role } : {}),
+        },
+      });
+      const data = await res.json();
+      if (data.success) {
+        await loadCustomers(1, false);
+      } else {
+        alert(data.message || 'Failed to delete patient record');
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Error deleting patient record');
+    } finally {
+      setDeletingCustomerId(null);
     }
   };
 
@@ -211,13 +242,26 @@ export default function CustomersCRMPage() {
                     {c.skinHairNotes || c.allergyNotes || c.notes || 'Regular'}
                   </td>
                   <td className="px-5 py-4 text-right">
-                    <a
-                      href={`/admin/pos?customerId=${c.customerId}`}
-                      className="inline-flex items-center space-x-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs shadow-2xs transition-all"
-                    >
-                      <CreditCard className="w-3.5 h-3.5" />
-                      <span>Quick Sale</span>
-                    </a>
+                    <div className="inline-flex items-center justify-end space-x-2">
+                      <a
+                        href={`/admin/pos?customerId=${c.customerId}`}
+                        className="inline-flex items-center space-x-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs shadow-2xs transition-all"
+                      >
+                        <CreditCard className="w-3.5 h-3.5" />
+                        <span>Quick Sale</span>
+                      </a>
+                      <ButtonLoader
+                        type="button"
+                        isLoading={deletingCustomerId === String(c._id || c.customerId)}
+                        loadingText="Deleting..."
+                        onClick={() => handleDeleteCustomer(c)}
+                        className="inline-flex items-center space-x-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/80 rounded-lg font-bold text-xs transition-all cursor-pointer"
+                        title="Delete patient entry"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </ButtonLoader>
+                    </div>
                   </td>
                 </tr>
               ))}

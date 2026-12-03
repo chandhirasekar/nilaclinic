@@ -38,6 +38,23 @@ export function getLocalDateString(d: Date = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+export function getCalendarDayBounds(
+  ymd?: string,
+  tzOffsetMinutes?: number
+): { start: Date; end: Date } | null {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd.trim())) return null;
+  const [y, m, d] = ymd.trim().split('-').map(Number);
+  if (typeof tzOffsetMinutes === 'number' && !Number.isNaN(tzOffsetMinutes)) {
+    const startMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) + tzOffsetMinutes * 60000;
+    const endMs = Date.UTC(y, m - 1, d, 23, 59, 59, 999) + tzOffsetMinutes * 60000;
+    return { start: new Date(startMs), end: new Date(endMs) };
+  }
+  return {
+    start: new Date(y, m - 1, d, 0, 0, 0, 0),
+    end: new Date(y, m - 1, d, 23, 59, 59, 999),
+  };
+}
+
 class ClinicService {
   // In-memory initial seed state with 5 rich dummy data records for all entities
   private stores: IStore[] = [
@@ -1960,7 +1977,12 @@ class ClinicService {
   }
 
   // ================= CUSTOMERS MASTER (M3 - Shared across stores) =================
-  private buildCustomerQuery(storeCode?: string, search?: string): any {
+  private buildCustomerQuery(
+    storeCode?: string,
+    search?: string,
+    dateYMD?: string,
+    tzOffsetMinutes?: number
+  ): any {
     const query: any = {};
     const trimmed = (search || '').trim();
     if (storeCode && storeCode !== 'ALL' && !trimmed) {
@@ -1990,6 +2012,10 @@ class ClinicService {
       }
       query.$or = orConditions;
     }
+    const dayBounds = getCalendarDayBounds(dateYMD, tzOffsetMinutes);
+    if (dayBounds) {
+      query.createdAt = { $gte: dayBounds.start, $lte: dayBounds.end };
+    }
     return query;
   }
 
@@ -2014,7 +2040,7 @@ class ClinicService {
   async getCustomers(
     storeCode?: string,
     search?: string,
-    options?: { limit?: number; page?: number; skip?: number }
+    options?: { limit?: number; page?: number; skip?: number; dateYMD?: string; tzOffsetMinutes?: number }
   ): Promise<ICustomer[]> {
     const limit = options?.limit ?? 25;
     const page = options?.page ?? 1;
@@ -2024,7 +2050,12 @@ class ClinicService {
     try {
       const db = await connectToDatabase();
       if (db) {
-        const query = this.buildCustomerQuery(storeCode, trimmedSearch);
+        const query = this.buildCustomerQuery(
+          storeCode,
+          trimmedSearch,
+          options?.dateYMD,
+          options?.tzOffsetMinutes
+        );
         const docs = await (Customer as any)
           .find(query)
           .select('customerId patientId name mobile phone gender age dob email area address allergyNotes skinHairNotes notes firstStoreId storeId visits totalSpent createdAt')
@@ -2132,6 +2163,14 @@ class ClinicService {
     if (trimmedSearch) {
       res = res.filter(c => this.matchesCustomerInMemory(c, trimmedSearch));
     }
+    const dayBounds = getCalendarDayBounds(options?.dateYMD, options?.tzOffsetMinutes);
+    if (dayBounds) {
+      res = res.filter((c) => {
+        if (!c.createdAt) return false;
+        const ms = new Date(c.createdAt).getTime();
+        return !Number.isNaN(ms) && ms >= dayBounds.start.getTime() && ms <= dayBounds.end.getTime();
+      });
+    }
     return res.slice(skip, skip + limit).map(c => ({
       ...c,
       patientId: c.customerId || (c as any).patientId || c._id,
@@ -2140,12 +2179,21 @@ class ClinicService {
     }));
   }
 
-  async countCustomers(storeCode?: string, search?: string): Promise<number> {
+  async countCustomers(
+    storeCode?: string,
+    search?: string,
+    options?: { dateYMD?: string; tzOffsetMinutes?: number }
+  ): Promise<number> {
     const trimmedSearch = (search || '').trim();
     try {
       const db = await connectToDatabase();
       if (db) {
-        const query = this.buildCustomerQuery(storeCode, trimmedSearch);
+        const query = this.buildCustomerQuery(
+          storeCode,
+          trimmedSearch,
+          options?.dateYMD,
+          options?.tzOffsetMinutes
+        );
         return await (Customer as any).countDocuments(query);
       }
     } catch (e) { }
@@ -2160,6 +2208,14 @@ class ClinicService {
     }
     if (trimmedSearch) {
       res = res.filter(c => this.matchesCustomerInMemory(c, trimmedSearch));
+    }
+    const dayBounds = getCalendarDayBounds(options?.dateYMD, options?.tzOffsetMinutes);
+    if (dayBounds) {
+      res = res.filter((c) => {
+        if (!c.createdAt) return false;
+        const ms = new Date(c.createdAt).getTime();
+        return !Number.isNaN(ms) && ms >= dayBounds.start.getTime() && ms <= dayBounds.end.getTime();
+      });
     }
     return res.length;
   }
@@ -2379,6 +2435,82 @@ class ClinicService {
       firstStoreId: data.firstStoreId || data.storeId || 'NILA-TH',
       storeId: data.firstStoreId || data.storeId || 'NILA-TH',
     });
+  }
+
+  async deleteCustomer(id: string): Promise<{ deleted: boolean; name?: string; customerId?: string }> {
+    let targetName = '';
+    let targetCid = '';
+    let foundAny = false;
+
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const isValidOid = mongoose.isValidObjectId ? mongoose.isValidObjectId(id) : false;
+        const query = isValidOid
+          ? { $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }, { customerId: id }, { patientId: id }] }
+          : { $or: [{ customerId: id }, { patientId: id }] };
+
+        const custDoc = await (Customer as any).findOne(query).lean();
+        if (custDoc) {
+          targetName = custDoc.name || 'Patient';
+          targetCid = custDoc.customerId || (custDoc as any).patientId || String(custDoc._id);
+
+          // Protect financial audit trail: prevent deleting patients who have Paid invoices
+          const paidInvoice = await (Invoice as any).findOne({ customerId: targetCid, status: 'Paid' }).select('invoiceNo').lean();
+          if (paidInvoice) {
+            throw new Error(`Cannot delete "${targetName}" because paid invoice (${paidInvoice.invoiceNo}) exists.`);
+          }
+
+          foundAny = true;
+          await (Customer as any).deleteOne({ _id: custDoc._id });
+
+          // Clean up active/waiting (non-completed) queue entries for this deleted entry without erasing Done clinical history
+          await (Visit as any).deleteMany({
+            $or: [
+              { patientId: targetCid },
+              ...(custDoc.mobile ? [{ patientPhone: custDoc.mobile }] : []),
+            ],
+            status: { $ne: 'Done' },
+          });
+        }
+      }
+    } catch (e: any) {
+      if (e?.message?.includes('Cannot delete')) {
+        throw e;
+      }
+      console.error('deleteCustomer DB error:', e);
+    }
+
+    // Sync in-memory arrays (offline fallback + cache consistency)
+    const memIdx = this.customers.findIndex(
+      (c) => String(c._id) === String(id) || c.customerId === id || (c as any).patientId === id
+    );
+    if (memIdx !== -1) {
+      const memCust = this.customers[memIdx];
+      const cidToCheck = targetCid || memCust.customerId;
+      const hasPaidMemInv = this.invoices.some((inv) => inv.customerId === cidToCheck && inv.status === 'Paid');
+      if (hasPaidMemInv) {
+        throw new Error(`Cannot delete "${memCust.name}" because paid billing records exist.`);
+      }
+      targetName = targetName || memCust.name;
+      targetCid = targetCid || cidToCheck;
+      this.customers.splice(memIdx, 1);
+      foundAny = true;
+    }
+
+    if (targetCid) {
+      this.visits = this.visits.filter((v) => !(v.patientId === targetCid && v.status !== 'Done'));
+    }
+
+    if (!foundAny) {
+      throw new Error('Patient record not found');
+    }
+
+    return { deleted: true, name: targetName, customerId: targetCid };
+  }
+
+  async deletePatient(id: string) {
+    return this.deleteCustomer(id);
   }
 
   // ================= PACKAGES MASTER & SITTINGS (M4 - Phase 2) =================
@@ -2910,6 +3042,7 @@ class ClinicService {
     status?: string,
     options?: {
       todayYMD?: string;
+      tzOffsetMinutes?: number;
       unbilledOnly?: boolean;
       unreadOnly?: boolean;
       summaryOnly?: boolean;
@@ -3003,15 +3136,14 @@ class ClinicService {
             $or: [{ billId: { $exists: false } }, { billId: null }, { billId: '' }],
           });
         }
-        if (options?.todayYMD && /^\d{4}-\d{2}-\d{2}$/.test(options.todayYMD)) {
-          const [y, m, d] = options.todayYMD.split('-').map(Number);
-          const dayStart = new Date(y, m - 1, d, 0, 0, 0, 0);
-          const dayEnd = new Date(y, m - 1, d, 23, 59, 59, 999);
+        const dayBounds = getCalendarDayBounds(options?.todayYMD, options?.tzOffsetMinutes);
+        if (dayBounds) {
           andClauses.push({
             $or: [
-              { consultedAt: { $gte: dayStart, $lte: dayEnd } },
-              { consultedAt: { $exists: false }, createdAt: { $gte: dayStart, $lte: dayEnd } },
-              { consultedAt: null, createdAt: { $gte: dayStart, $lte: dayEnd } },
+              { consultedAt: { $gte: dayBounds.start, $lte: dayBounds.end } },
+              { consultedAt: { $exists: false }, createdAt: { $gte: dayBounds.start, $lte: dayBounds.end } },
+              { consultedAt: null, createdAt: { $gte: dayBounds.start, $lte: dayBounds.end } },
+              { consultedAt: '', createdAt: { $gte: dayBounds.start, $lte: dayBounds.end } },
             ],
           });
         }
@@ -3059,6 +3191,15 @@ class ClinicService {
     }
     if (status) {
       res = res.filter(v => v.status === status);
+    }
+    const dayBounds = getCalendarDayBounds(options?.todayYMD, options?.tzOffsetMinutes);
+    if (dayBounds) {
+      res = res.filter((v) => {
+        const ts = v.consultedAt || v.createdAt;
+        if (!ts) return false;
+        const ms = new Date(ts).getTime();
+        return !Number.isNaN(ms) && ms >= dayBounds.start.getTime() && ms <= dayBounds.end.getTime();
+      });
     }
     return res;
   }
@@ -3181,6 +3322,46 @@ class ClinicService {
       return this.visits[idx];
     }
     return null;
+  }
+
+  async deleteVisit(id: string): Promise<{ deleted: boolean; patientName?: string }> {
+    let found = false;
+    let patientName = '';
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const isValidOid = mongoose.isValidObjectId ? mongoose.isValidObjectId(id) : false;
+        const query = isValidOid ? { $or: [{ _id: id }, { visitId: id }] } : { visitId: id };
+        const visitDoc = await (Visit as any).findOne(query).lean();
+        if (visitDoc) {
+          if (visitDoc.status === 'Done' || visitDoc.billId) {
+            throw new Error('Completed or billed consultation entries cannot be deleted from queue.');
+          }
+          patientName = visitDoc.patientName || '';
+          await (Visit as any).deleteOne({ _id: visitDoc._id });
+          found = true;
+        }
+      }
+    } catch (e: any) {
+      if (e?.message?.includes('cannot be deleted')) throw e;
+      console.error('deleteVisit DB error:', e);
+    }
+
+    const memIdx = this.visits.findIndex((v) => String(v._id) === String(id) || v.visitId === id);
+    if (memIdx !== -1) {
+      const memVisit = this.visits[memIdx];
+      if (memVisit.status === 'Done' || memVisit.billId) {
+        throw new Error('Completed or billed consultation entries cannot be deleted from queue.');
+      }
+      patientName = patientName || memVisit.patientName;
+      this.visits.splice(memIdx, 1);
+      found = true;
+    }
+
+    if (!found) {
+      throw new Error('Queue entry not found');
+    }
+    return { deleted: true, patientName };
   }
 
   // Consultation completion workflow:

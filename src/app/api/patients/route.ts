@@ -7,6 +7,12 @@ export async function GET(req: Request) {
     const storeCode = searchParams.get('storeCode') || undefined;
     const search = searchParams.get('search') || undefined;
     const checkPhone = searchParams.get('checkPhone') || undefined;
+    const dateParam = searchParams.get('date') || undefined;
+    const tzOffsetRaw = searchParams.get('tzOffset');
+    const tzOffsetMinutes =
+      tzOffsetRaw !== null && tzOffsetRaw !== '' && !Number.isNaN(Number(tzOffsetRaw))
+        ? Number(tzOffsetRaw)
+        : undefined;
     const limit = Math.min(Number(searchParams.get('limit')) || 25, 100);
     const page = Number(searchParams.get('page')) || 1;
 
@@ -20,8 +26,16 @@ export async function GET(req: Request) {
     }
 
     const [customers, total] = await Promise.all([
-      clinicService.getCustomers(storeCode, search, { limit, page }),
-      clinicService.countCustomers(storeCode, search),
+      clinicService.getCustomers(storeCode, search, {
+        limit,
+        page,
+        dateYMD: dateParam,
+        tzOffsetMinutes,
+      }),
+      clinicService.countCustomers(storeCode, search, {
+        dateYMD: dateParam,
+        tzOffsetMinutes,
+      }),
     ]);
     const patients = customers.map(c => ({
       ...c,
@@ -78,6 +92,34 @@ export async function POST(req: Request) {
     });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+    const requesterRole = (req.headers.get('x-user-role') || '').toLowerCase();
+
+    if (requesterRole && requesterRole !== 'admin' && requesterRole !== 'staff') {
+      return NextResponse.json(
+        { success: false, message: 'Unauthorized: Only Admin or Reception Staff can delete patient entries.' },
+        { status: 403 }
+      );
+    }
+
+    if (!id) {
+      return NextResponse.json({ success: false, message: 'Patient ID is required' }, { status: 400 });
+    }
+
+    const result = await clinicService.deletePatient(id);
+    return NextResponse.json({
+      success: true,
+      message: `${result.name || 'Patient'} entry deleted successfully.`,
+    });
+  } catch (err: any) {
+    const status = err.message === 'Patient record not found' ? 404 : 400;
+    return NextResponse.json({ success: false, message: err.message }, { status });
   }
 }
 

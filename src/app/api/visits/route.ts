@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import clinicService, { getLocalDateString } from '@/lib/clinicService';
+import clinicService, { getLocalDateString, getCalendarDayBounds } from '@/lib/clinicService';
 import { getStoreAliases } from '@/lib/storeHelpers';
 
 export async function GET(req: Request) {
@@ -13,6 +13,11 @@ export async function GET(req: Request) {
     const unreadOnly = searchParams.get('unread') === 'true';
     const todayOnly = searchParams.get('todayOnly') === 'true';
     const dateParam = searchParams.get('date') || undefined;
+    const tzOffsetRaw = searchParams.get('tzOffset');
+    const tzOffsetMinutes =
+      tzOffsetRaw !== null && tzOffsetRaw !== '' && !Number.isNaN(Number(tzOffsetRaw))
+        ? Number(tzOffsetRaw)
+        : undefined;
     const unbilledOnly = searchParams.get('unbilledOnly') === 'true';
     const summaryOnly = searchParams.get('summaryOnly') === 'true';
     const limitParam = searchParams.get('limit');
@@ -21,19 +26,22 @@ export async function GET(req: Request) {
 
     let visits = await clinicService.getVisits(storeCode, doctorId, status, {
       todayYMD: targetYMD,
+      tzOffsetMinutes,
       unbilledOnly,
       unreadOnly,
       summaryOnly,
       limit: Number.isFinite(limit) ? limit : undefined,
     });
 
-    if (targetYMD) {
+    const dayBounds = getCalendarDayBounds(targetYMD, tzOffsetMinutes);
+    if (dayBounds) {
+      const startMs = dayBounds.start.getTime();
+      const endMs = dayBounds.end.getTime();
       visits = visits.filter((v) => {
         const ts = v.consultedAt || v.createdAt;
         if (!ts) return false;
-        const d = new Date(ts);
-        if (isNaN(d.getTime())) return false;
-        return getLocalDateString(d) === targetYMD;
+        const ms = new Date(ts).getTime();
+        return !Number.isNaN(ms) && ms >= startMs && ms <= endMs;
       });
     }
     if (unbilledOnly) {
@@ -430,5 +438,33 @@ export async function PUT(req: Request) {
     return NextResponse.json({ success: true, data: updated });
   } catch (err: any) {
     return NextResponse.json({ success: false, message: err.message }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+    const requesterRole = (req.headers.get('x-user-role') || '').toLowerCase();
+
+    if (requesterRole && requesterRole !== 'admin' && requesterRole !== 'staff') {
+      return NextResponse.json(
+        { success: false, message: 'Unauthorized: Only Admin or Reception Staff can remove queue entries.' },
+        { status: 403 }
+      );
+    }
+
+    if (!id) {
+      return NextResponse.json({ success: false, message: 'Visit ID is required' }, { status: 400 });
+    }
+
+    const result = await clinicService.deleteVisit(id);
+    return NextResponse.json({
+      success: true,
+      message: `${result.patientName || 'Queue'} entry removed successfully.`,
+    });
+  } catch (err: any) {
+    const status = err.message === 'Queue entry not found' ? 404 : 400;
+    return NextResponse.json({ success: false, message: err.message }, { status });
   }
 }
