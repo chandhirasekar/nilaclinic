@@ -24,6 +24,8 @@ import {
   RotateCcw,
   Loader2,
   RefreshCw,
+  FileText,
+  Eye,
 } from 'lucide-react';
 import {
   ICustomer,
@@ -50,7 +52,15 @@ function QuickSalePOSContent() {
   const { user, selectedStore, stores, currentStoreObj } = useClinic();
   const searchParams = useSearchParams();
   const invoiceNoFromUrl = searchParams.get('invoiceNo');
+  const apptIdFromUrl = searchParams.get('appointmentId');
+  const mobileFromUrl = searchParams.get('mobile');
+  const customerIdFromUrl = searchParams.get('customerId');
+  const customerNameFromUrl = searchParams.get('customerName');
+  const serviceNameFromUrl = searchParams.get('serviceName');
+  const amountFromUrl = searchParams.get('amount');
+  const staffNameFromUrl = searchParams.get('staffName');
   const [activeInvoiceNo, setActiveInvoiceNo] = useState<string | null>(null);
+  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
 
   // Masters from optimized client-side SWR Cache
   const {
@@ -120,6 +130,20 @@ function QuickSalePOSContent() {
   const [showRecentActivity, setShowRecentActivity] = useState(false);
   const [isLoadingRecent, setIsLoadingRecent] = useState(false);
   const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
+
+  // Selected Customer Visit Stats & Bill Activity Modal
+  const [customerActivity, setCustomerActivity] = useState<{
+    totalVisits: number;
+    lastVisitDate: string | null;
+    totalRevenue: number;
+    unpaidTotal: number;
+    invoices: IInvoice[];
+    visits: any[];
+  } | null>(null);
+  const [isLoadingActivity, setIsLoadingActivity] = useState(false);
+  const [showBillActivityModal, setShowBillActivityModal] = useState(false);
+  const [selectedActivityBill, setSelectedActivityBill] = useState<IInvoice | null>(null);
+  const prefilledAppointmentKeyRef = React.useRef<string | null>(null);
 
   // Resolve prescribed products from structured visit metadata or prescriptionText against live product catalog
   const resolveVisitPrescribedProducts = (visit: any, catalogProducts: IProduct[]) => {
@@ -247,7 +271,128 @@ function QuickSalePOSContent() {
     }
   }, [invoiceNoFromUrl]);
 
-  // Load customer packages when selectedCustomer changes
+  // Pre-fill POS from Appointment Raise Sale / Bill POS URL params
+  useEffect(() => {
+    if (invoiceNoFromUrl) return;
+    if (!apptIdFromUrl && !mobileFromUrl && !customerIdFromUrl) return;
+
+    const urlKey = `${apptIdFromUrl || ''}|${mobileFromUrl || ''}|${customerIdFromUrl || ''}|${serviceNameFromUrl || ''}`;
+    if (prefilledAppointmentKeyRef.current === urlKey && selectedCustomer) return;
+
+    if (apptIdFromUrl) setSelectedAppointmentId(apptIdFromUrl);
+    if (mobileFromUrl) setSearchMobile(mobileFromUrl);
+
+    const resolveCustomerFromParams = async () => {
+      try {
+        let matched: ICustomer | null = null;
+        if (mobileFromUrl) {
+          const res = await fetch(`/api/customers?mobile=${encodeURIComponent(mobileFromUrl)}`);
+          const data = await res.json();
+          if (data.success && Array.isArray(data.data) && data.data.length > 0) {
+            matched =
+              (customerIdFromUrl &&
+                data.data.find(
+                  (c: ICustomer) => c.customerId === customerIdFromUrl || String(c._id) === customerIdFromUrl
+                )) ||
+              data.data[0];
+          }
+        }
+        if (!matched && customerIdFromUrl) {
+          const res = await fetch(`/api/customers?storeCode=ALL&search=${encodeURIComponent(customerIdFromUrl)}`);
+          const data = await res.json();
+          if (data.success && Array.isArray(data.data) && data.data.length > 0) {
+            matched = data.data[0];
+          }
+        }
+        if (matched) {
+          setSelectedCustomer(matched);
+          setMatchingCustomers([matched]);
+          if (matched.mobile) setSearchMobile(matched.mobile);
+        } else if (customerNameFromUrl || mobileFromUrl || customerIdFromUrl) {
+          setSelectedCustomer({
+            customerId: customerIdFromUrl || undefined,
+            name: customerNameFromUrl || 'Walk-in Client',
+            mobile: mobileFromUrl || '',
+            gender: 'Female',
+          } as any);
+        }
+      } catch {}
+    };
+
+    if (prefilledAppointmentKeyRef.current !== urlKey) {
+      prefilledAppointmentKeyRef.current = urlKey;
+      resolveCustomerFromParams();
+    }
+  }, [invoiceNoFromUrl, apptIdFromUrl, mobileFromUrl, customerIdFromUrl, customerNameFromUrl, serviceNameFromUrl]);
+
+  // Populate booked service item once catalog is loaded when navigated via Raise Sale
+  useEffect(() => {
+    if (invoiceNoFromUrl || !serviceNameFromUrl || items.length > 0) return;
+    if (services.length === 0 && staffList.length === 0) return;
+
+    const svcQuery = serviceNameFromUrl.trim().toLowerCase();
+    const matchedService =
+      services.find((s) => s.name.trim().toLowerCase() === svcQuery) ||
+      services.find((s) => s.name.trim().toLowerCase().includes(svcQuery) || svcQuery.includes(s.name.trim().toLowerCase()));
+
+    const docQuery = (staffNameFromUrl || '').trim().toLowerCase();
+    const matchedStaff =
+      staffList.find((st) => st.name.trim().toLowerCase() === docQuery) ||
+      activeStaffList[0] ||
+      staffList[0];
+
+    const parsedAmount = Number(amountFromUrl);
+    const unitPrice =
+      !isNaN(parsedAmount) && parsedAmount > 0
+        ? parsedAmount
+        : Number(matchedService?.price || 0);
+
+    setItems([
+      {
+        type: 'service',
+        itemId: matchedService?._id ? String(matchedService._id) : 'svc-5',
+        name: matchedService?.name || serviceNameFromUrl,
+        staffId: matchedStaff?._id,
+        staffName: matchedStaff?.name || staffNameFromUrl || 'Attending Specialist',
+        quantity: 1,
+        price: unitPrice,
+        discountPercent: 0,
+        total: unitPrice,
+      },
+    ]);
+  }, [invoiceNoFromUrl, serviceNameFromUrl, amountFromUrl, staffNameFromUrl, services.length, staffList.length]);
+
+  const loadCustomerActivity = (cust: ICustomer | null) => {
+    if (!cust) {
+      setCustomerActivity(null);
+      setSelectedActivityBill(null);
+      return;
+    }
+    const cid = cust.customerId || (cust._id ? String(cust._id) : '');
+    const mob = cust.mobile || (cust as any).phone || '';
+    if (!cid && !mob) {
+      setCustomerActivity(null);
+      return;
+    }
+
+    setIsLoadingActivity(true);
+    fetch(
+      `/api/invoices?activity=true&customerId=${encodeURIComponent(cid)}&mobile=${encodeURIComponent(mob)}`
+    )
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.data) {
+          setCustomerActivity(data.data);
+          setSelectedActivityBill((data.data.invoices || [])[0] || null);
+        } else {
+          setCustomerActivity(null);
+        }
+      })
+      .catch(() => setCustomerActivity(null))
+      .finally(() => setIsLoadingActivity(false));
+  };
+
+  // Load customer packages & bill/visit activity when selectedCustomer changes
   useEffect(() => {
     if (selectedCustomer) {
       fetch(`/api/packages/customer?customerId=${selectedCustomer.customerId || selectedCustomer._id}`)
@@ -260,8 +405,11 @@ function QuickSalePOSContent() {
           }
         })
         .catch(() => setCustomerPackages([]));
+      loadCustomerActivity(selectedCustomer);
     } else {
       setCustomerPackages([]);
+      setCustomerActivity(null);
+      setSelectedActivityBill(null);
     }
   }, [selectedCustomer]);
 
@@ -635,6 +783,7 @@ function QuickSalePOSContent() {
       staffRole: user?.role || 'staff',
       status: 'Paid',
       visitId: selectedVisitId || undefined,
+      appointmentId: selectedAppointmentId || undefined,
     };
 
     try {
@@ -667,8 +816,13 @@ function QuickSalePOSContent() {
   const handleReset = () => {
     setActiveInvoiceNo(null);
     setSelectedVisitId(null);
+    setSelectedAppointmentId(null);
+    prefilledAppointmentKeyRef.current = null;
     setItems([]);
     setSelectedCustomer(null);
+    setCustomerActivity(null);
+    setSelectedActivityBill(null);
+    setShowBillActivityModal(false);
     setSearchMobile('');
     setMatchingCustomers([]);
     setDiscountValue(0);
@@ -764,12 +918,43 @@ function QuickSalePOSContent() {
 
           {/* 1. Customer Section (FR-20, FR-21, FR-22) */}
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
-            <div className="text-sm font-black text-slate-900 flex items-center justify-between">
+            <div className="text-sm font-black text-slate-900 flex flex-wrap items-center justify-between gap-2">
               <span>1. Customer Details</span>
               {selectedCustomer && (
-                <span className="text-emerald-800 font-bold bg-emerald-50 px-2.5 py-0.5 rounded-md text-xs border border-emerald-200">
-                  ✓ Selected: {selectedCustomer.name} ({selectedCustomer.customerId})
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center space-x-1.5 text-emerald-800 font-bold bg-emerald-50 px-2.5 py-0.5 rounded-md text-xs border border-emerald-200">
+                    <span>✓ {selectedCustomer.name} {selectedCustomer.customerId ? `(${selectedCustomer.customerId})` : ''}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCustomer(null);
+                        setSearchMobile('');
+                      }}
+                      className="text-emerald-600 hover:text-rose-600 cursor-pointer"
+                      title="Change customer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                  {customerActivity && customerActivity.unpaidTotal > 0 && (
+                    <span className="text-rose-700 font-bold bg-rose-50 px-2 py-0.5 rounded-md text-xs border border-rose-200">
+                      Unpaid - ₹{customerActivity.unpaidTotal.toLocaleString('en-IN')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (customerActivity?.invoices?.length && !selectedActivityBill) {
+                        setSelectedActivityBill(customerActivity.invoices[0]);
+                      }
+                      setShowBillActivityModal(true);
+                    }}
+                    className="inline-flex items-center space-x-1 text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline px-2 py-0.5 rounded-md bg-blue-50/70 border border-blue-200/70 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Bill Activity</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1055,6 +1240,35 @@ function QuickSalePOSContent() {
                   </ButtonLoader>
                 </div>
               </form>
+            )}
+
+            {/* Selected Customer Visit & Revenue Strip */}
+            {selectedCustomer && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 border border-slate-200 rounded-xl overflow-hidden bg-slate-50/60 text-xs">
+                <div className="p-3 text-center sm:border-r border-b sm:border-b-0 border-slate-200">
+                  <div className="font-bold text-slate-800">
+                    Total Visit - {isLoadingActivity ? '...' : (customerActivity?.totalVisits ?? selectedCustomer.visits ?? 0)}
+                  </div>
+                  <div className="text-slate-600 font-medium mt-0.5">
+                    Last Visit -{' '}
+                    {isLoadingActivity
+                      ? '...'
+                      : customerActivity?.lastVisitDate
+                      ? new Date(customerActivity.lastVisitDate).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })
+                      : 'First Visit'}
+                  </div>
+                </div>
+                <div className="p-3 text-center flex flex-col justify-center">
+                  <div className="font-black text-slate-900 text-sm">
+                    ₹{isLoadingActivity ? '...' : (customerActivity?.totalRevenue ?? selectedCustomer.totalSpent ?? 0).toLocaleString('en-IN')}
+                  </div>
+                  <div className="text-slate-600 font-semibold mt-0.5">Total Revenue</div>
+                </div>
+              </div>
             )}
           </div>
 
@@ -2042,6 +2256,262 @@ function QuickSalePOSContent() {
           </div>
         </div>
       )}
+      {/* Customer Bill Activity Modal (All customer bills + click View for full details) */}
+      {showBillActivityModal && selectedCustomer && (
+        <div
+          onClick={() => setShowBillActivityModal(false)}
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-5xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-white">
+              <div>
+                <h3 className="font-black text-slate-900 text-base">
+                  Bill Activity — {selectedCustomer.name}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedCustomer.customerId || '-'} • {selectedCustomer.mobile || (selectedCustomer as any).phone || '-'} • Total Visits: <strong>{customerActivity?.totalVisits ?? 0}</strong> • Total Revenue: <strong>₹{(customerActivity?.totalRevenue ?? 0).toLocaleString('en-IN')}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBillActivityModal(false)}
+                className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-hidden">
+              {/* Left: All Customer Bills Table */}
+              <div className="lg:col-span-7 border-b lg:border-b-0 lg:border-r border-slate-200 overflow-auto max-h-[68vh]">
+                {isLoadingActivity ? (
+                  <div className="p-10 text-center text-xs text-slate-500">Loading customer bill history...</div>
+                ) : !customerActivity || customerActivity.invoices.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-400">
+                    No billing history recorded for this customer yet.
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs text-slate-700">
+                    <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200 sticky top-0">
+                      <tr>
+                        <th className="px-3.5 py-2.5">Bill No:</th>
+                        <th className="px-3.5 py-2.5">Branch</th>
+                        <th className="px-3.5 py-2.5">Date</th>
+                        <th className="px-3.5 py-2.5 text-right">Grand Total</th>
+                        <th className="px-3.5 py-2.5 text-center">Status</th>
+                        <th className="px-3.5 py-2.5 text-center">Bill Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {customerActivity.invoices.map((bill) => {
+                        const isSelected =
+                          selectedActivityBill?.invoiceNo === bill.invoiceNo ||
+                          (selectedActivityBill?._id && selectedActivityBill._id === bill._id);
+                        const branchObj = stores.find((s) => s.code === bill.storeId);
+                        const formattedDate = new Date(bill.createdAt || bill.date).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        });
+                        return (
+                          <tr
+                            key={bill._id || bill.invoiceNo}
+                            onClick={() => setSelectedActivityBill(bill)}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <td className="px-3.5 py-2.5 font-mono font-bold text-slate-900">
+                              {bill.invoiceNo}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-slate-600 truncate max-w-[140px]">
+                              {branchObj ? branchObj.name.replace('Nila Clinic - ', '') : bill.storeId}
+                            </td>
+                            <td className="px-3.5 py-2.5 whitespace-nowrap">{formattedDate}</td>
+                            <td className="px-3.5 py-2.5 text-right font-bold text-slate-900">
+                              ₹{Number(bill.payableAmount ?? bill.grandTotal ?? 0).toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  bill.status === 'Paid'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {bill.status}
+                              </span>
+                            </td>
+                            <td className="px-3.5 py-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedActivityBill(bill);
+                                }}
+                                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition ${
+                                  isSelected
+                                    ? 'bg-blue-600 text-white shadow-2xs'
+                                    : 'text-blue-600 hover:bg-blue-50'
+                                }`}
+                              >
+                                View
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              {/* Right: Selected Bill Details Panel */}
+              <div className="lg:col-span-5 p-5 bg-slate-50/50 overflow-y-auto max-h-[68vh] space-y-4">
+                <div className="font-black text-slate-900 text-sm border-b border-slate-200 pb-2">
+                  Bill Details
+                </div>
+
+                {!selectedActivityBill ? (
+                  <div className="py-12 text-center text-xs text-slate-400">
+                    Click <strong>View</strong> on any bill to inspect services, products, and payment breakdown.
+                  </div>
+                ) : (
+                  <div className="space-y-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-slate-500">Bill No: </span>
+                        <strong className="font-mono text-slate-900">{selectedActivityBill.invoiceNo}</strong>
+                      </div>
+                      <span className="text-slate-600">
+                        {new Date(selectedActivityBill.createdAt || selectedActivityBill.date).toLocaleString('en-IN', {
+                          weekday: 'short',
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+
+                    <div>
+                      <div className="font-bold text-slate-800 mb-2">Service / Item Details</div>
+                      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-100 text-slate-600 font-bold border-b border-slate-200">
+                            <tr>
+                              <th className="px-3 py-2">Service / Product</th>
+                              <th className="px-3 py-2">Staff</th>
+                              <th className="px-3 py-2 text-right">Total</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {(selectedActivityBill.items || []).length === 0 ? (
+                              <tr>
+                                <td colSpan={3} className="px-3 py-6 text-center text-slate-400">
+                                  No items recorded for this bill
+                                </td>
+                              </tr>
+                            ) : (
+                              (selectedActivityBill.items || []).map((it, idx) => (
+                                <tr key={idx}>
+                                  <td className="px-3 py-2 font-semibold text-slate-800">
+                                    <div>{it.name}</div>
+                                    <span className="text-[10px] text-slate-400 uppercase">
+                                      {it.type || 'service'} × {it.quantity}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-600">{it.staffName || '-'}</td>
+                                  <td className="px-3 py-2 text-right font-bold text-slate-900">
+                                    ₹{Number(it.total || 0).toLocaleString('en-IN')}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Payment Mode</span>
+                        <strong className="text-slate-800">{selectedActivityBill.paymentMethod || 'Cash'}</strong>
+                      </div>
+                      {Number(selectedActivityBill.discount || 0) > 0 && (
+                        <div className="flex justify-between text-emerald-700">
+                          <span>Discount</span>
+                          <strong>-₹{Number(selectedActivityBill.discount).toLocaleString('en-IN')}</strong>
+                        </div>
+                      )}
+                      {Number(selectedActivityBill.tax || 0) > 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Tax</span>
+                          <span>₹{Number(selectedActivityBill.tax).toLocaleString('en-IN')}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-sm font-black text-slate-900 pt-1.5 border-t border-slate-100">
+                        <span>Grand Total</span>
+                        <span>
+                          ₹{Number(selectedActivityBill.payableAmount ?? selectedActivityBill.grandTotal ?? 0).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      {selectedActivityBill.remarks && (
+                        <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                          <strong>Notes:</strong> {selectedActivityBill.remarks}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      {selectedActivityBill.status === 'Unpaid' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveInvoiceNo(selectedActivityBill.invoiceNo);
+                            if (selectedActivityBill.items?.length) setItems(selectedActivityBill.items);
+                            if (selectedActivityBill.visitId) setSelectedVisitId(selectedActivityBill.visitId);
+                            if (selectedActivityBill.remarks) setRemarks(selectedActivityBill.remarks);
+                            const amt = selectedActivityBill.payableAmount || selectedActivityBill.grandTotal || 0;
+                            if (amt > 0) {
+                              setPayments({ Cash: amt });
+                              setCashTendered(amt);
+                            }
+                            setShowBillActivityModal(false);
+                          }}
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-2xs cursor-pointer"
+                        >
+                          Load &amp; Collect Payment
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLastInvoice(selectedActivityBill);
+                            setShowReceiptModal(true);
+                          }}
+                          className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs shadow-2xs cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Reprint Bill</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Multi-Session Calendar Scheduler Modal */}
       {schedulingPackage && (selectedCustomer || lastInvoice) && (
         <PackageSchedulerModal

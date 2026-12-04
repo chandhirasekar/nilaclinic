@@ -26,6 +26,8 @@ const AppointmentSchema: Schema = new Schema({
     default: 'Booked',
     index: true,
   },
+  paymentStatus: { type: String, enum: ['Not-Paid', 'Paid'], default: 'Not-Paid' },
+  invoiceNo: { type: String },
   cancelReason: { type: String },
   notes: { type: String },
   amount: { type: Number, default: 0 },

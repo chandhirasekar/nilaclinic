@@ -7,8 +7,16 @@ export async function GET(req: Request) {
     const storeCode = searchParams.get('storeCode') || undefined;
     const status = searchParams.get('status') || undefined;
     const invoiceNo = searchParams.get('invoiceNo') || undefined;
+    const customerId = searchParams.get('customerId') || undefined;
+    const mobile = searchParams.get('mobile') || undefined;
+    const activity = searchParams.get('activity') === 'true';
     const limit = Math.min(Number(searchParams.get('limit')) || 50, 100);
     const page = Number(searchParams.get('page')) || 1;
+
+    if (activity || customerId || mobile) {
+      const activityData = await clinicService.getCustomerActivity(customerId, mobile);
+      return NextResponse.json({ success: true, data: activityData });
+    }
 
     if (invoiceNo) {
       const inv = await clinicService.getInvoiceById(invoiceNo);

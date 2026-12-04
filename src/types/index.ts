@@ -384,6 +384,8 @@ export interface IAppointment {
   time?: string; // compatibility alias
   durationMins?: number;
   status: 'Booked' | 'Arrived' | 'In consultation' | 'Completed' | 'Cancelled' | 'No-show';
+  paymentStatus?: 'Not-Paid' | 'Paid';
+  invoiceNo?: string;
   cancelReason?: string;
   notes?: string;
   amount?: number;

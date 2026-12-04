@@ -31,6 +31,7 @@ export async function POST(req: Request) {
       staffRole,
       status,
       visitId,
+      appointmentId,
     } = body;
 
     const settings = await clinicService.getSettings();
@@ -300,25 +301,49 @@ export async function POST(req: Request) {
         console.error('Error linking visit to invoice on POS checkout:', err);
       }
 
-      // BUG-21: Auto-update matching appointment status to "Arrived" once POS billing is done
+      // Sync matching appointment status to "Completed" and paymentStatus to "Paid" once POS payment is done
       try {
-        const checkDate = date || todayStr;
-        const appts = await clinicService.getAppointments(storeId || 'NILA-TH', checkDate);
-        const matchingAppt = appts.find(
-          (a) =>
-            a.status === 'Booked' &&
-            ((customerId && (a.customerId === customerId || (a as any).patientId === customerId)) ||
-              (customerMobile && a.customerPhone === customerMobile) ||
-              (customerPhone && a.customerPhone === customerPhone) ||
-              (customerName && a.customerName?.toLowerCase() === customerName?.toLowerCase()))
-        );
-        if (matchingAppt) {
-          await clinicService.updateAppointment(matchingAppt._id || (matchingAppt as any).appointmentId, {
-            status: 'Arrived',
+        const apptUpdates: any = {
+          status: 'Completed',
+          paymentStatus: 'Paid',
+          invoiceNo: invoice.invoiceNo,
+        };
+
+        if (appointmentId) {
+          await clinicService.updateAppointment(String(appointmentId), apptUpdates);
+        } else {
+          const normPhone = (val?: string) => (val || '').replace(/[^0-9]/g, '').slice(-10);
+          const targetDigits = normPhone(customerMobile || customerPhone);
+          const targetCustId = (customerId || invoice.customerId || '').trim();
+          const targetName = (customerName || invoice.customerName || '').trim().toLowerCase();
+
+          const checkDate = date || todayStr;
+          const dateAppts = await clinicService.getAppointments(storeId || 'NILA-TH', checkDate);
+          const fallbackAppts =
+            dateAppts.length > 0 ? dateAppts : await clinicService.getAppointments(storeId || 'NILA-TH');
+
+          const activeStatuses = new Set(['Booked', 'Scheduled', 'Confirmed', 'Arrived', 'In consultation', 'In Progress']);
+          const matchingAppt = fallbackAppts.find((a) => {
+            if (!activeStatuses.has(a.status)) return false;
+            if (targetCustId && (a.customerId === targetCustId || (a as any).patientId === targetCustId)) {
+              return true;
+            }
+            const apptDigits = normPhone(a.customerPhone);
+            if (targetDigits.length >= 7 && apptDigits === targetDigits) {
+              return true;
+            }
+            if (targetName && targetName !== 'walk-in client' && a.customerName?.trim().toLowerCase() === targetName) {
+              return true;
+            }
+            return false;
           });
+
+          if (matchingAppt) {
+            await clinicService.updateAppointment(matchingAppt._id || (matchingAppt as any).appointmentId, apptUpdates);
+          }
         }
       } catch (apptErr) {
-        console.error('Error auto-updating appointment to Arrived on POS billing:', apptErr);
+        console.error('Error auto-updating appointment on POS billing:', apptErr);
       }
     }
 

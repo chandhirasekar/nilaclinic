@@ -178,14 +178,18 @@ export default function AppointmentDetailModal({
     }
   };
 
-  // Raise Sale: redirect to POS with customer & service
+  // Raise Sale: redirect to POS with appointment, customer & service
   const handleRaiseSale = () => {
     const params = new URLSearchParams();
+    const apptId = appointment._id || appointment.appointmentId;
+    if (apptId) params.set('appointmentId', String(apptId));
     if (appointment.customerPhone) params.set('mobile', appointment.customerPhone);
     if (appointment.customerId) params.set('customerId', appointment.customerId);
+    if (appointment.customerName) params.set('customerName', appointment.customerName);
     if (appointment.serviceName) params.set('serviceName', appointment.serviceName);
-    if (appointment.amount) params.set('amount', String(appointment.amount));
-    if (appointment.staffName) params.set('staffName', appointment.staffName);
+    if (appointment.amount !== undefined) params.set('amount', String(appointment.amount));
+    const spName = appointment.staffName || appointment.doctorName || appointment.stylistName;
+    if (spName) params.set('staffName', spName);
     router.push(`/admin/pos?${params.toString()}`);
     onClose();
   };
@@ -438,13 +442,18 @@ export default function AppointmentDetailModal({
                 <div className="py-1 flex items-center">
                   <span className="w-36 text-slate-500 font-bold shrink-0">Payment Status</span>
                   <span className="text-slate-400 mr-2">:</span>
-                  <span
-                    className={`font-bold ${
-                      appointment.status === 'Completed' ? 'text-emerald-600' : 'text-amber-600'
-                    }`}
-                  >
-                    {appointment.status === 'Completed' ? 'Paid' : 'Not-Paid'}
-                  </span>
+                  {appointment.paymentStatus === 'Paid' || appointment.status === 'Completed' ? (
+                    <span className="inline-flex items-center space-x-2 font-bold text-emerald-700">
+                      <span>Paid</span>
+                      {appointment.invoiceNo && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-mono text-[11px] text-emerald-800">
+                          {appointment.invoiceNo}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="font-bold text-amber-600">Not-Paid</span>
+                  )}
                 </div>
 
                 <div className="py-1 flex items-start">

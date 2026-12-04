@@ -2965,10 +2965,13 @@ class ClinicService {
     try {
       const db = await connectToDatabase();
       if (db) {
-        const doc = await (Appointment as any).findByIdAndUpdate(id, updates, { new: true }).lean();
+        const isValidOid = mongoose.isValidObjectId ? mongoose.isValidObjectId(id) : false;
+        const query = isValidOid ? { $or: [{ _id: id }, { appointmentId: id }] } : { appointmentId: id };
+        const doc = await (Appointment as any).findOneAndUpdate(query, { $set: updates }, { new: true }).lean();
         if (doc) {
+          doc._id = doc._id?.toString();
           const idx = this.appointments.findIndex(a => a._id === id || a.appointmentId === id);
-          if (idx !== -1) this.appointments[idx] = { ...this.appointments[idx], ...updates };
+          if (idx !== -1) this.appointments[idx] = { ...this.appointments[idx], ...doc };
           return doc as any;
         }
       }
@@ -3480,6 +3483,135 @@ class ClinicService {
       res = res.filter(inv => inv.status === status);
     }
     return res.slice(skip, skip + limit);
+  }
+
+  // Customer Bill & Visit Activity summary across all branches (POS Bill Activity modal + stats strip)
+  async getCustomerActivity(customerId?: string, mobile?: string): Promise<{
+    totalVisits: number;
+    lastVisitDate: string | null;
+    totalRevenue: number;
+    unpaidTotal: number;
+    invoices: IInvoice[];
+    visits: IVisit[];
+  }> {
+    const cleanCid = (customerId || '').trim();
+    const digits = (mobile || '').replace(/[^0-9]/g, '');
+    const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+
+    let invDocs: IInvoice[] = [];
+    let visitDocs: IVisit[] = [];
+    let custRecord: ICustomer | null = null;
+
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const invOr: any[] = [];
+        const visitOr: any[] = [];
+        const custOr: any[] = [];
+
+        if (cleanCid) {
+          invOr.push({ customerId: cleanCid });
+          visitOr.push({ patientId: cleanCid });
+          custOr.push({ customerId: cleanCid }, { patientId: cleanCid });
+          if (mongoose.isValidObjectId && mongoose.isValidObjectId(cleanCid)) {
+            custOr.push({ _id: cleanCid });
+          }
+        }
+        if (last10.length >= 5) {
+          invOr.push({ customerMobile: { $regex: last10 } }, { customerPhone: { $regex: last10 } });
+          visitOr.push({ patientPhone: { $regex: last10 } });
+          custOr.push({ mobile: { $regex: last10 } }, { phone: { $regex: last10 } });
+        }
+
+        if (invOr.length > 0) {
+          const [rawInv, rawVis, rawCust] = await Promise.all([
+            (Invoice as any)
+              .find({ $or: invOr, status: { $ne: 'Cancelled' } })
+              .sort({ createdAt: -1 })
+              .lean(),
+            (Visit as any)
+              .find({ $or: visitOr })
+              .select('visitId consultationNumber patientId patientName patientPhone storeId doctorId doctorName status caseNotes billId createdAt consultedAt')
+              .sort({ createdAt: -1 })
+              .lean(),
+            custOr.length > 0 ? (Customer as any).findOne({ $or: custOr }).lean() : Promise.resolve(null),
+          ]);
+          invDocs = (rawInv || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
+          visitDocs = (rawVis || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
+          custRecord = rawCust ? ({ ...rawCust, _id: rawCust._id?.toString() } as any) : null;
+        }
+      } else {
+        throw new Error('offline');
+      }
+    } catch {
+      const matchPhone = (p?: string) => {
+        if (!last10 || !p) return false;
+        return p.replace(/[^0-9]/g, '').includes(last10);
+      };
+      invDocs = this.invoices
+        .filter(
+          (inv) =>
+            inv.status !== 'Cancelled' &&
+            ((cleanCid && inv.customerId === cleanCid) ||
+              matchPhone(inv.customerMobile) ||
+              matchPhone(inv.customerPhone))
+        )
+        .sort((a, b) => new Date(b.createdAt || b.date).getTime() - new Date(a.createdAt || a.date).getTime());
+
+      visitDocs = this.visits
+        .filter((v) => (cleanCid && v.patientId === cleanCid) || matchPhone(v.patientPhone))
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+      custRecord =
+        this.customers.find(
+          (c) => (cleanCid && (c.customerId === cleanCid || c._id === cleanCid)) || matchPhone(c.mobile)
+        ) || null;
+    }
+
+    const paidInvoices = invDocs.filter((inv) => inv.status === 'Paid');
+    const unpaidInvoices = invDocs.filter((inv) => inv.status === 'Unpaid');
+
+    const totalRevenue = paidInvoices.reduce(
+      (sum, inv) => sum + Number(inv.payableAmount ?? inv.grandTotal ?? inv.paidAmount ?? 0),
+      0
+    );
+    const unpaidTotal = unpaidInvoices.reduce(
+      (sum, inv) => sum + Number(inv.payableAmount ?? inv.grandTotal ?? 0),
+      0
+    );
+
+    // Distinct visit count combining consultation visits and standalone paid POS bills
+    const distinctKeys = new Set<string>();
+    for (const v of visitDocs) {
+      distinctKeys.add(`v:${v.visitId || v._id}`);
+    }
+    for (const inv of paidInvoices) {
+      if (inv.visitId && distinctKeys.has(`v:${inv.visitId}`)) continue;
+      distinctKeys.add(`b:${inv.invoiceNo || inv._id}`);
+    }
+    const totalVisits = Math.max(distinctKeys.size, Number(custRecord?.visits || 0));
+
+    // Latest visit timestamp across invoices & consultations
+    const dateCandidates: number[] = [];
+    for (const inv of invDocs) {
+      const t = new Date(inv.paidAt || inv.createdAt || inv.date).getTime();
+      if (!Number.isNaN(t)) dateCandidates.push(t);
+    }
+    for (const v of visitDocs) {
+      const t = new Date(v.consultedAt || v.createdAt).getTime();
+      if (!Number.isNaN(t)) dateCandidates.push(t);
+    }
+    const lastVisitDate =
+      dateCandidates.length > 0 ? new Date(Math.max(...dateCandidates)).toISOString() : null;
+
+    return {
+      totalVisits,
+      lastVisitDate,
+      totalRevenue,
+      unpaidTotal,
+      invoices: invDocs,
+      visits: visitDocs,
+    };
   }
 
   // High-performance MongoDB Aggregation Pipeline for Dashboard Analytics
