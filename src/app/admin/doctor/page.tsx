@@ -401,17 +401,17 @@ export default function DoctorPanelPage() {
 
   const compressFileToBlob = (file: File): Promise<Blob> => {
     return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Failed to read image file'));
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => reject(new Error('Invalid or corrupted image file'));
-        img.onload = () => {
-          compressImageElementToBlob(img, img.width, img.height).then(resolve).catch(reject);
-        };
-        img.src = reader.result as string;
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Invalid or corrupted image file'));
       };
-      reader.readAsDataURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        compressImageElementToBlob(img, img.width, img.height).then(resolve).catch(reject);
+      };
+      img.src = objectUrl;
     });
   };
 
@@ -428,26 +428,25 @@ export default function DoctorPanelPage() {
 
     try {
       const formData = new FormData();
-      formData.append('visitId', String(selectedVisit._id || selectedVisit.visitId));
-      if (label) formData.append('label', label);
+      formData.append('folder', 'visits');
       formData.append('file', new File([compressedBlob], `clinical-${Date.now()}.jpg`, { type: 'image/jpeg' }));
 
-      const result: any = await new Promise((resolve, reject) => {
+      const uploadedToR2: { success: boolean; url: string; key: string } = await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/visits/upload');
+        xhr.open('POST', '/api/upload');
         xhr.upload.onprogress = (evt) => {
           if (evt.lengthComputable) {
-            const pct = Math.min(95, Math.max(15, Math.round((evt.loaded / evt.total) * 90) + 5));
+            const pct = Math.min(85, Math.max(15, Math.round((evt.loaded / evt.total) * 70) + 15));
             setUploadProgress(pct);
           }
         };
         xhr.onload = () => {
           try {
             const parsed = JSON.parse(xhr.responseText);
-            if (xhr.status >= 200 && xhr.status < 300 && parsed.success) {
+            if (xhr.status >= 200 && xhr.status < 300 && parsed.success && parsed.url) {
               resolve(parsed);
             } else {
-              reject(new Error(parsed.message || 'Image upload failed'));
+              reject(new Error(parsed.message || parsed.error || 'Image upload failed'));
             }
           } catch {
             reject(new Error('Unexpected server response during image upload'));
@@ -457,9 +456,26 @@ export default function DoctorPanelPage() {
         xhr.send(formData);
       });
 
+      setUploadProgress(92);
+
+      const attachRes = await fetch('/api/visits/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          visitId: String(selectedVisit._id || selectedVisit.visitId),
+          prescriptionImage: uploadedToR2.url,
+          key: uploadedToR2.key,
+          label,
+        }),
+      });
+      const result = await attachRes.json();
+      if (!attachRes.ok || !result.success) {
+        throw new Error(result.message || 'Failed to save uploaded image to visit');
+      }
+
       const updatedImages: IClinicalImage[] = result.clinicalImages || [
         ...visitImages,
-        { url: result.prescriptionImage, uploadedAt: new Date().toISOString(), label },
+        { url: uploadedToR2.url, uploadedAt: new Date().toISOString(), label },
       ];
       setVisitImages(updatedImages);
       setUploadProgress(100);
@@ -549,10 +565,17 @@ export default function DoctorPanelPage() {
     }
   };
 
+  const clearCapturedPreview = () => {
+    setCapturedDataUrl((prev) => {
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return '';
+    });
+  };
+
   // CR-02: Camera handlers
   const handleOpenCamera = async () => {
     setCameraError('');
-    setCapturedDataUrl('');
+    clearCapturedPreview();
     setShowCameraModal(true);
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -590,7 +613,18 @@ export default function DoctorPanelPage() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    setCapturedDataUrl(canvas.toDataURL('image/jpeg', 0.9));
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const previewUrl = URL.createObjectURL(blob);
+        setCapturedDataUrl((prev) => {
+          if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+          return previewUrl;
+        });
+      },
+      'image/jpeg',
+      0.9
+    );
   };
 
   const handleUseCapturedPhoto = async () => {
@@ -611,13 +645,13 @@ export default function DoctorPanelPage() {
     } catch (err: any) {
       setFileError(err?.message || 'Failed to upload captured photo');
     } finally {
-      setCapturedDataUrl('');
+      clearCapturedPreview();
     }
   };
 
   const handleCancelCamera = () => {
     stopCameraStream();
-    setCapturedDataUrl('');
+    clearCapturedPreview();
     setCameraError('');
     setShowCameraModal(false);
   };
@@ -1823,7 +1857,7 @@ export default function DoctorPanelPage() {
                   <>
                     <button
                       type="button"
-                      onClick={() => setCapturedDataUrl('')}
+                      onClick={clearCapturedPreview}
                       className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center space-x-1.5 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />

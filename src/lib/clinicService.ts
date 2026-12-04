@@ -30,6 +30,7 @@ import {
 } from '@/types';
 
 import { getStoreAliases, canonicalStoreCode } from '@/lib/storeHelpers';
+import { deleteFromR2, deleteMultipleFromR2 } from '@/lib/r2';
 export { getStoreAliases, canonicalStoreCode };
 
 // Helper for consistent local calendar dates (YYYY-MM-DD) avoiding UTC offset skew
@@ -1122,16 +1123,23 @@ class ClinicService {
     try {
       const db = await connectToDatabase();
       if (db) {
+        const existingUser = updates.image !== undefined
+          ? await (User as any).findById(id).select('image').lean()
+          : null;
         const doc = await (User as any).findByIdAndUpdate(id, { $set: updates }, { new: true }).lean();
         if (doc) {
+          if (existingUser?.image && updates.image !== undefined && existingUser.image !== updates.image) {
+            await deleteFromR2(existingUser.image).catch((err) => console.warn('Failed to remove old user R2 image:', err));
+          }
           doc._id = String(doc._id);
           const idx = this.users.findIndex(u => u._id === id);
           if (idx !== -1) this.users[idx] = { ...this.users[idx], ...cleanUpdates };
 
-          // Sync isActive / isFavorite status with Staff collection if updated
+          // Sync isActive / isFavorite / image status with Staff collection if updated
           const staffSyncSet: Record<string, any> = {};
           if (updates.isActive !== undefined) staffSyncSet.isActive = updates.isActive;
           if (updates.isFavorite !== undefined) staffSyncSet.isFavorite = Boolean(updates.isFavorite);
+          if (updates.image !== undefined) staffSyncSet.image = updates.image;
           if (Object.keys(staffSyncSet).length > 0) {
             await (Staff as any).updateMany(
               {
@@ -1148,8 +1156,14 @@ class ClinicService {
 
         // If id came from a Staff-only Doctor surfaced in /api/users, update Staff & any linked User
         if (mongoose.isValidObjectId(id)) {
+          const existingStaff = updates.image !== undefined
+            ? await (Staff as any).findById(id).select('image').lean()
+            : null;
           const staffDoc = await (Staff as any).findByIdAndUpdate(id, { $set: updates }, { new: true }).lean();
           if (staffDoc) {
+            if (existingStaff?.image && updates.image !== undefined && existingStaff.image !== updates.image) {
+              await deleteFromR2(existingStaff.image).catch((err) => console.warn('Failed to remove old staff R2 image:', err));
+            }
             staffDoc._id = String(staffDoc._id);
             const userSyncSet: Record<string, any> = {};
             if (updates.isActive !== undefined) userSyncSet.isActive = updates.isActive;
@@ -1469,6 +1483,7 @@ class ClinicService {
   async deleteUser(id: string): Promise<{ deleted: boolean; name?: string }> {
     let deletedName = '';
     let foundAny = false;
+    const imagesToDelete: Array<string | undefined> = [];
     try {
       const db = await connectToDatabase();
       if (db) {
@@ -1484,6 +1499,7 @@ class ClinicService {
           }
           foundAny = true;
           deletedName = userDoc.name || '';
+          if (userDoc.image) imagesToDelete.push(userDoc.image);
           await (User as any).deleteOne({ _id: userDoc._id });
 
           // Also remove matching Staff entry (by email or exact name) without touching consultations/invoices
@@ -1506,6 +1522,7 @@ class ClinicService {
             }
             foundAny = true;
             deletedName = staffDoc.name || '';
+            if (staffDoc.image) imagesToDelete.push(staffDoc.image);
             await (Staff as any).deleteOne({ _id: staffDoc._id });
             const userMatchOr: any[] = [];
             if (staffDoc.email) userMatchOr.push({ email: staffDoc.email.toLowerCase() });
@@ -1548,11 +1565,16 @@ class ClinicService {
       foundAny = true;
     }
 
+    if (imagesToDelete.length > 0) {
+      await deleteMultipleFromR2(imagesToDelete);
+    }
+
     return { deleted: foundAny, name: deletedName };
   }
 
   async deleteStaff(id: string): Promise<boolean> {
     let found = false;
+    const imagesToDelete: Array<string | undefined> = [];
     try {
       const db = await connectToDatabase();
       if (db) {
@@ -1564,6 +1586,7 @@ class ClinicService {
             throw new Error('Admin role users cannot be deleted');
           }
           found = true;
+          if (staffDoc.image) imagesToDelete.push(staffDoc.image);
           await (Staff as any).deleteOne({ _id: staffDoc._id });
           const userMatchOr: any[] = [];
           if (staffDoc.email) userMatchOr.push({ email: staffDoc.email.toLowerCase() });
@@ -1583,6 +1606,7 @@ class ClinicService {
               throw new Error('Admin role users cannot be deleted');
             }
             found = true;
+            if (userDoc.image) imagesToDelete.push(userDoc.image);
             await (User as any).deleteOne({ _id: userDoc._id });
             const staffMatchOr: any[] = [];
             if (userDoc.email) staffMatchOr.push({ email: userDoc.email.toLowerCase() });
@@ -1611,6 +1635,9 @@ class ClinicService {
     }
     if (!found) {
       throw new Error('Staff member not found');
+    }
+    if (imagesToDelete.length > 0) {
+      await deleteMultipleFromR2(imagesToDelete);
     }
     return true;
   }
@@ -1680,6 +1707,9 @@ class ClinicService {
       if (db) {
         const isValidOid = mongoose.isValidObjectId(id);
         const query = isValidOid ? { $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }] } : { _id: id };
+        const existingDoc = updates.image !== undefined
+          ? await (Service as any).findOne(query).select('image').lean()
+          : null;
         const cleanUpdates = { ...updates };
         delete (cleanUpdates as any)._id;
         delete (cleanUpdates as any).id;
@@ -1691,6 +1721,9 @@ class ClinicService {
         ).lean();
 
         if (doc) {
+          if (existingDoc?.image && updates.image !== undefined && existingDoc.image !== updates.image) {
+            await deleteFromR2(existingDoc.image).catch((err) => console.warn('Failed to remove old service R2 image:', err));
+          }
           const saved = { ...doc, _id: doc._id?.toString() };
           const idx = this.services.findIndex(s => s._id === id || s._id === saved._id);
           if (idx !== -1) {
@@ -1733,7 +1766,21 @@ class ClinicService {
   }
 
   async deleteService(id: string): Promise<boolean> {
-    return this.deleteDocById(Service as any, id, this.services);
+    let oldImageUrl: string | undefined;
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const isValidOid = mongoose.isValidObjectId(id);
+        const query = isValidOid ? { $or: [{ _id: id }, { _id: new mongoose.Types.ObjectId(id) }] } : { _id: id };
+        const svcDoc = await (Service as any).findOne(query).select('image').lean();
+        oldImageUrl = svcDoc?.image;
+      }
+    } catch { }
+    const deleted = await this.deleteDocById(Service as any, id, this.services);
+    if (deleted && oldImageUrl) {
+      await deleteFromR2(oldImageUrl).catch((err) => console.warn('Failed to delete service R2 image:', err));
+    }
+    return deleted;
   }
 
   async getProducts(storeCode?: string): Promise<IProduct[]> {
@@ -3330,6 +3377,7 @@ class ClinicService {
   async deleteVisit(id: string): Promise<{ deleted: boolean; patientName?: string }> {
     let found = false;
     let patientName = '';
+    const imagesToDelete: Array<string | undefined> = [];
     try {
       const db = await connectToDatabase();
       if (db) {
@@ -3341,6 +3389,12 @@ class ClinicService {
             throw new Error('Completed or billed consultation entries cannot be deleted from queue.');
           }
           patientName = visitDoc.patientName || '';
+          if (visitDoc.prescriptionImage) imagesToDelete.push(visitDoc.prescriptionImage);
+          if (Array.isArray(visitDoc.clinicalImages)) {
+            for (const img of visitDoc.clinicalImages) {
+              if (img?.url) imagesToDelete.push(img.url);
+            }
+          }
           await (Visit as any).deleteOne({ _id: visitDoc._id });
           found = true;
         }
@@ -3357,6 +3411,12 @@ class ClinicService {
         throw new Error('Completed or billed consultation entries cannot be deleted from queue.');
       }
       patientName = patientName || memVisit.patientName;
+      if (memVisit.prescriptionImage) imagesToDelete.push(memVisit.prescriptionImage);
+      if (Array.isArray(memVisit.clinicalImages)) {
+        for (const img of memVisit.clinicalImages) {
+          if (img?.url) imagesToDelete.push(img.url);
+        }
+      }
       this.visits.splice(memIdx, 1);
       found = true;
     }
@@ -3364,6 +3424,11 @@ class ClinicService {
     if (!found) {
       throw new Error('Queue entry not found');
     }
+
+    if (imagesToDelete.length > 0) {
+      await deleteMultipleFromR2(imagesToDelete);
+    }
+
     return { deleted: true, patientName };
   }
 

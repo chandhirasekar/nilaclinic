@@ -40,6 +40,7 @@ export default function UsersManagementPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
   const [togglingFavoriteId, setTogglingFavoriteId] = useState<string | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
@@ -76,14 +77,16 @@ export default function UsersManagementPage() {
     );
   }
 
-  const handleDoctorImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (ev) => {
+  const compressDoctorImageToBlob = (file: File): Promise<Blob> => {
+    return new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
       const img = new Image();
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Invalid image file'));
+      };
       img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
         const canvas = document.createElement('canvas');
         let width = img.width;
         let height = img.height;
@@ -100,15 +103,56 @@ export default function UsersManagementPage() {
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.85);
-          setFormData((prev) => ({ ...prev, image: compressed }));
+        if (!ctx) {
+          reject(new Error('Failed to process image'));
+          return;
         }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) reject(new Error('Failed to compress image'));
+            else resolve(blob);
+          },
+          'image/jpeg',
+          0.85
+        );
       };
-      img.src = ev.target?.result as string;
-    };
-    reader.readAsDataURL(file);
+      img.src = objectUrl;
+    });
+  };
+
+  const handleDoctorImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Photo must be less than 5MB');
+      return;
+    }
+
+    setError('');
+    setUploadingImage(true);
+    try {
+      const blob = await compressDoctorImageToBlob(file);
+      const body = new FormData();
+      body.append('folder', 'users');
+      body.append('file', new File([blob], `user-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        body,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.url) {
+        setError(data.message || data.error || 'Failed to upload photo');
+        return;
+      }
+      setFormData((prev) => ({ ...prev, image: data.url }));
+    } catch (err: any) {
+      setError(err?.message || 'Failed to upload photo');
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleOpenAdd = () => {
@@ -652,17 +696,30 @@ export default function UsersManagementPage() {
                     <p className="text-[11px] text-slate-500">Auto-compressed for fast website & card display.</p>
                   </div>
                 </div>
-                <div>
-                  <label className="inline-flex items-center space-x-2 px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-bold cursor-pointer transition-colors border border-slate-300 shadow-2xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className={`inline-flex items-center space-x-2 px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-bold transition-colors border border-slate-300 shadow-2xs ${uploadingImage ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}>
                     <Upload className="w-3.5 h-3.5 text-slate-500" />
-                    <span>{formData.image ? 'Change Photo' : 'Upload Photo'}</span>
+                    <span>{uploadingImage ? 'Uploading...' : formData.image ? 'Change Photo' : 'Upload Photo'}</span>
                     <input
                       type="file"
                       accept="image/png, image/jpeg, image/webp"
+                      disabled={uploadingImage}
                       onChange={handleDoctorImageUpload}
                       className="hidden"
                     />
                   </label>
+                  {formData.image && (
+                    <button
+                      type="button"
+                      disabled={uploadingImage}
+                      onClick={() => setFormData((prev) => ({ ...prev, image: '' }))}
+                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                      title="Remove current photo"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove Photo</span>
+                    </button>
+                  )}
                 </div>
               </div>
 

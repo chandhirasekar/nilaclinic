@@ -17,6 +17,7 @@ export default function ServicesAndProductsMasterPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadingServiceImage, setUploadingServiceImage] = useState(false);
   const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
   const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
 
@@ -75,17 +76,16 @@ export default function ServicesAndProductsMasterPage() {
     loadData();
   }, [selectedStore]);
 
-  const handleServiceImageUpload = (e: React.ChangeEvent<HTMLInputElement>, isEdit: boolean) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Photo must be less than 5MB');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = (ev) => {
+  const compressImageToBlob = (file: File): Promise<Blob> => {
+    return new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
       const img = new Image();
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Invalid image file'));
+      };
       img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
         const canvas = document.createElement('canvas');
         let width = img.width;
         let height = img.height;
@@ -102,19 +102,60 @@ export default function ServicesAndProductsMasterPage() {
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.85);
-          if (isEdit && editingService) {
-            setEditingService({ ...editingService, image: compressed });
-          } else {
-            setNewService((prev) => ({ ...prev, image: compressed }));
-          }
+        if (!ctx) {
+          reject(new Error('Failed to process image'));
+          return;
         }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) reject(new Error('Failed to compress image'));
+            else resolve(blob);
+          },
+          'image/jpeg',
+          0.85
+        );
       };
-      img.src = ev.target?.result as string;
-    };
-    reader.readAsDataURL(file);
+      img.src = objectUrl;
+    });
+  };
+
+  const handleServiceImageUpload = async (e: React.ChangeEvent<HTMLInputElement>, isEdit: boolean) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Photo must be less than 5MB');
+      return;
+    }
+
+    setUploadingServiceImage(true);
+    try {
+      const blob = await compressImageToBlob(file);
+      const formData = new FormData();
+      formData.append('folder', 'services');
+      formData.append('file', new File([blob], `service-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.url) {
+        alert(data.message || data.error || 'Failed to upload photo');
+        return;
+      }
+
+      if (isEdit && editingService) {
+        setEditingService({ ...editingService, image: data.url });
+      } else {
+        setNewService((prev) => ({ ...prev, image: data.url }));
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload image');
+    } finally {
+      setUploadingServiceImage(false);
+    }
   };
 
   const handleServiceStoreToggle = (storeCode: string, isEdit: boolean) => {
@@ -775,11 +816,12 @@ export default function ServicesAndProductsMasterPage() {
                       </div>
                     )}
                     <div className="grow">
-                      <label className="inline-block px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-lg border border-slate-300 cursor-pointer transition-colors shadow-2xs">
-                        <span>{newService.image ? 'Change' : 'Upload'}</span>
+                      <label className={`inline-block px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-lg border border-slate-300 transition-colors shadow-2xs ${uploadingServiceImage ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}>
+                        <span>{uploadingServiceImage ? 'Uploading...' : newService.image ? 'Change' : 'Upload'}</span>
                         <input
                           type="file"
                           accept="image/png, image/jpeg, image/webp"
+                          disabled={uploadingServiceImage}
                           onChange={(e) => handleServiceImageUpload(e, false)}
                           className="hidden"
                         />
@@ -986,11 +1028,12 @@ export default function ServicesAndProductsMasterPage() {
                       </div>
                     )}
                     <div className="grow">
-                      <label className="inline-block px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-lg border border-slate-300 cursor-pointer transition-colors shadow-2xs">
-                        <span>{editingService.image ? 'Change' : 'Upload'}</span>
+                      <label className={`inline-block px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-lg border border-slate-300 transition-colors shadow-2xs ${uploadingServiceImage ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}>
+                        <span>{uploadingServiceImage ? 'Uploading...' : editingService.image ? 'Change' : 'Upload'}</span>
                         <input
                           type="file"
                           accept="image/png, image/jpeg, image/webp"
+                          disabled={uploadingServiceImage}
                           onChange={(e) => handleServiceImageUpload(e, true)}
                           className="hidden"
                         />

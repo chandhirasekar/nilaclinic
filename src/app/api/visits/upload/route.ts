@@ -1,18 +1,33 @@
 import { NextResponse } from 'next/server';
+import { randomUUID } from 'crypto';
 import clinicService from '@/lib/clinicService';
+import { deleteMultipleFromR2, isR2Configured, uploadToR2 } from '@/lib/r2';
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2MB compressed limit
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB upload limit
 
 export async function POST(req: Request) {
   try {
     const contentType = req.headers.get('content-type') || '';
     let visitId = '';
-    let dataUrl = '';
+    let imageUrl = '';
+    let imageKey = '';
     let label = '';
     let sizeBytes = 0;
 
     if (contentType.includes('multipart/form-data')) {
+      if (!isR2Configured()) {
+        return NextResponse.json(
+          { success: false, message: 'Cloudflare R2 storage is not configured in environment variables.' },
+          { status: 500 }
+        );
+      }
+
       const formData = await req.formData();
       visitId = String(formData.get('visitId') || '').trim();
       label = String(formData.get('label') || '').trim();
@@ -32,35 +47,56 @@ export async function POST(req: Request) {
       }
       if (file.size > MAX_UPLOAD_BYTES) {
         return NextResponse.json(
-          { success: false, message: 'Compressed image exceeds 2MB limit. Please choose a smaller image.' },
+          { success: false, message: 'Image exceeds 5MB limit. Please choose a smaller image.' },
           { status: 400 }
         );
       }
 
       const arrayBuffer = await file.arrayBuffer();
-      const base64 = Buffer.from(arrayBuffer).toString('base64');
-      dataUrl = `data:${file.type};base64,${base64}`;
+      const buffer = Buffer.from(arrayBuffer);
+      const ext = MIME_TO_EXT[file.type] || 'jpg';
+      const key = `visits/${randomUUID()}.${ext}`;
+      const uploaded = await uploadToR2({
+        buffer,
+        contentType: file.type,
+        key,
+      });
+
+      imageUrl = uploaded.url;
+      imageKey = uploaded.key;
       sizeBytes = file.size;
     } else {
       const body = await req.json();
       visitId = String(body.visitId || '').trim();
-      dataUrl = String(body.prescriptionImage || '');
+      imageUrl = String(body.prescriptionImage || body.url || '').trim();
+      imageKey = String(body.key || '').trim();
       label = String(body.label || '').trim();
+
       if (!visitId) {
         return NextResponse.json({ success: false, message: 'Visit ID is required' }, { status: 400 });
       }
-      if (dataUrl && !/^data:image\/(jpeg|png|webp);base64,/i.test(dataUrl)) {
+      if (!imageUrl) {
+        return NextResponse.json({ success: false, message: 'Image URL is required' }, { status: 400 });
+      }
+
+      const isHttpUrl = /^https?:\/\/.+/i.test(imageUrl);
+      const isLegacyDataUrl = /^data:image\/(jpeg|png|webp);base64,/i.test(imageUrl);
+
+      if (!isHttpUrl && !isLegacyDataUrl) {
         return NextResponse.json(
-          { success: false, message: 'Invalid prescription file format. Only JPEG, PNG, or WEBP images are allowed.' },
+          { success: false, message: 'Invalid prescription file format. Only R2 URLs or JPEG, PNG, WEBP images are allowed.' },
           { status: 400 }
         );
       }
-      sizeBytes = Math.round((dataUrl.length * 3) / 4);
-      if (sizeBytes > MAX_UPLOAD_BYTES) {
-        return NextResponse.json(
-          { success: false, message: 'Image size exceeds 2MB limit after compression.' },
-          { status: 400 }
-        );
+
+      if (isLegacyDataUrl) {
+        sizeBytes = Math.round((imageUrl.length * 3) / 4);
+        if (sizeBytes > MAX_UPLOAD_BYTES) {
+          return NextResponse.json(
+            { success: false, message: 'Image size exceeds 5MB limit.' },
+            { status: 400 }
+          );
+        }
       }
     }
 
@@ -77,14 +113,14 @@ export async function POST(req: Request) {
         : [];
 
     const newImageEntry = {
-      url: dataUrl,
+      url: imageUrl,
       uploadedAt: new Date().toISOString(),
       ...(label ? { label } : {}),
     };
     const nextClinicalImages = [...existingImages, newImageEntry];
 
     const updated = await clinicService.updateVisit(visitId, {
-      prescriptionImage: nextClinicalImages[0]?.url || dataUrl,
+      prescriptionImage: nextClinicalImages[0]?.url || imageUrl,
       clinicalImages: nextClinicalImages,
     });
 
@@ -94,7 +130,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
-      prescriptionImage: dataUrl,
+      url: imageUrl,
+      ...(imageKey ? { key: imageKey } : {}),
+      prescriptionImage: imageUrl,
       clinicalImages: nextClinicalImages,
       sizeBytes,
       message: 'Prescription image uploaded successfully',
@@ -119,16 +157,27 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
     }
 
+    const current =
+      existingVisit.clinicalImages && existingVisit.clinicalImages.length > 0
+        ? [...existingVisit.clinicalImages]
+        : existingVisit.prescriptionImage
+        ? [{ url: existingVisit.prescriptionImage, uploadedAt: existingVisit.createdAt }]
+        : [];
+
     let nextImages: { url: string; uploadedAt: string; label?: string }[] = [];
+    let removedUrls: string[] = [];
+
     if (indexParam !== null && indexParam !== undefined && indexParam !== '') {
       const idx = Number(indexParam);
-      const current =
-        existingVisit.clinicalImages && existingVisit.clinicalImages.length > 0
-          ? [...existingVisit.clinicalImages]
-          : existingVisit.prescriptionImage
-          ? [{ url: existingVisit.prescriptionImage, uploadedAt: existingVisit.createdAt }]
-          : [];
+      if (current[idx]?.url) {
+        removedUrls = [current[idx].url];
+      }
       nextImages = current.filter((_, i) => i !== idx);
+    } else {
+      removedUrls = [
+        ...(existingVisit.prescriptionImage ? [existingVisit.prescriptionImage] : []),
+        ...current.map((img) => img.url),
+      ];
     }
 
     const updated = await clinicService.updateVisit(visitId, {
@@ -138,6 +187,14 @@ export async function DELETE(req: Request) {
     if (!updated) {
       return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
     }
+
+    // Remove deleted R2 objects only if no longer referenced in remaining images
+    const remainingUrls = new Set(nextImages.map((img) => img.url));
+    const urlsToDelete = removedUrls.filter((u) => u && !remainingUrls.has(u));
+    if (urlsToDelete.length > 0) {
+      await deleteMultipleFromR2(urlsToDelete);
+    }
+
     return NextResponse.json({
       success: true,
       clinicalImages: nextImages,

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import clinicService, { getLocalDateString, getCalendarDayBounds } from '@/lib/clinicService';
 import { getStoreAliases } from '@/lib/storeHelpers';
+import { deleteMultipleFromR2 } from '@/lib/r2';
 
 export async function GET(req: Request) {
   try {
@@ -400,6 +401,20 @@ export async function PUT(req: Request) {
       }
 
       const editedVisit = await clinicService.updateVisit(visitId, updates);
+      if (editedVisit && (clinicalImages !== undefined || prescriptionImage !== undefined)) {
+        const prevUrls = [
+          existingVisit.prescriptionImage,
+          ...(Array.isArray(existingVisit.clinicalImages) ? existingVisit.clinicalImages.map((img: any) => img?.url) : []),
+        ];
+        const nextUrls = new Set([
+          editedVisit.prescriptionImage,
+          ...(Array.isArray(editedVisit.clinicalImages) ? editedVisit.clinicalImages.map((img: any) => img?.url) : []),
+        ].filter(Boolean));
+        const removed = prevUrls.filter((u) => u && !nextUrls.has(u));
+        if (removed.length > 0) {
+          await deleteMultipleFromR2(removed);
+        }
+      }
       return NextResponse.json({
         success: true,
         data: editedVisit,
@@ -422,6 +437,20 @@ export async function PUT(req: Request) {
       if (!updatedVisit) {
         return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
       }
+      if (clinicalImages !== undefined || prescriptionImage !== undefined) {
+        const prevUrls = [
+          existingVisit.prescriptionImage,
+          ...(Array.isArray(existingVisit.clinicalImages) ? existingVisit.clinicalImages.map((img: any) => img?.url) : []),
+        ];
+        const nextUrls = new Set([
+          updatedVisit.prescriptionImage,
+          ...(Array.isArray(updatedVisit.clinicalImages) ? updatedVisit.clinicalImages.map((img: any) => img?.url) : []),
+        ].filter(Boolean));
+        const removed = prevUrls.filter((u) => u && !nextUrls.has(u));
+        if (removed.length > 0) {
+          await deleteMultipleFromR2(removed);
+        }
+      }
 
       return NextResponse.json({
         success: true,
@@ -433,6 +462,20 @@ export async function PUT(req: Request) {
     const updated = await clinicService.updateVisit(visitId, updates);
     if (!updated) {
       return NextResponse.json({ success: false, message: 'Visit not found' }, { status: 404 });
+    }
+    if (clinicalImages !== undefined || prescriptionImage !== undefined) {
+      const prevUrls = [
+        existingVisit.prescriptionImage,
+        ...(Array.isArray(existingVisit.clinicalImages) ? existingVisit.clinicalImages.map((img: any) => img?.url) : []),
+      ];
+      const nextUrls = new Set([
+        updated.prescriptionImage,
+        ...(Array.isArray(updated.clinicalImages) ? updated.clinicalImages.map((img: any) => img?.url) : []),
+      ].filter(Boolean));
+      const removed = prevUrls.filter((u) => u && !nextUrls.has(u));
+      if (removed.length > 0) {
+        await deleteMultipleFromR2(removed);
+      }
     }
 
     return NextResponse.json({ success: true, data: updated });
