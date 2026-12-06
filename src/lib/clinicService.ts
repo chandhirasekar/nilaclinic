@@ -56,6 +56,42 @@ export function getCalendarDayBounds(
   };
 }
 
+export function isSamePatientIdentity(
+  visit: { patientId?: string; patientName?: string; patientPhone?: string },
+  target: { patientId?: string; patientName?: string; patientPhone?: string }
+): boolean {
+  const normId = (s?: string) => String(s || '').trim().toUpperCase();
+  const normName = (s?: string) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const normPhone = (s?: string) => {
+    const d = String(s || '').replace(/\D/g, '');
+    return d.length >= 10 ? d.slice(-10) : d;
+  };
+
+  const vId = normId(visit.patientId);
+  const tId = normId(target.patientId);
+  const vPhone = normPhone(visit.patientPhone);
+  const tPhone = normPhone(target.patientPhone);
+  const vName = normName(visit.patientName);
+  const tName = normName(target.patientName);
+
+  if (tId && vId && vId === tId) {
+    if (vPhone && tPhone && vPhone !== tPhone) {
+      return Boolean(vName && tName && vName === tName);
+    }
+    if (!vPhone && !tPhone && vName && tName) {
+      return vName === tName;
+    }
+    return true;
+  }
+
+  if (tPhone && vPhone && vPhone === tPhone) {
+    if (vName && tName) return vName === tName;
+    return !tId;
+  }
+
+  return false;
+}
+
 class ClinicService {
   // In-memory initial seed state with 5 rich dummy data records for all entities
   private stores: IStore[] = [
@@ -2339,41 +2375,45 @@ class ClinicService {
 
   async generateNextCustomerId(): Promise<string> {
     let maxNum = 1000;
-
-    // Check in-memory customers
-    for (const c of this.customers) {
-      const id = c.customerId || (c as any).patientId || '';
+    const trackCid = (raw?: string) => {
+      const id = String(raw || '');
       const match = id.match(/^CID-(\d+)$/i);
       if (match) {
         const num = parseInt(match[1], 10);
         if (num > maxNum) maxNum = num;
       }
+    };
+
+    // Check in-memory customers & visits so deleted patient IDs are never reused
+    for (const c of this.customers) {
+      trackCid(c.customerId || (c as any).patientId);
+    }
+    for (const v of this.visits) {
+      trackCid(v.patientId);
     }
 
-    // Query MongoDB for the highest existing customerId / patientId
+    // Query MongoDB across Customer, Visit, Invoice, and Appointment so deleted patient IDs stay retired
     try {
       const db = await connectToDatabase();
       if (db) {
-        const docs = await (Customer as any)
-          .find({
-            $or: [
-              { customerId: { $regex: '^CID-\\d+', $options: 'i' } },
-              { patientId: { $regex: '^CID-\\d+', $options: 'i' } },
-            ],
-          })
-          .select('customerId patientId')
-          .lean();
+        const cidRegex = { $regex: '^CID-\\d+$', $options: 'i' };
+        const [custDocs, visitDocs, invDocs, apptDocs] = await Promise.all([
+          (Customer as any)
+            .find({ $or: [{ customerId: cidRegex }, { patientId: cidRegex }] })
+            .select('customerId patientId')
+            .lean(),
+          (Visit as any).find({ patientId: cidRegex }).select('patientId').lean(),
+          (Invoice as any).find({ customerId: cidRegex }).select('customerId').lean(),
+          (Appointment as any).find({ customerId: cidRegex }).select('customerId').lean(),
+        ]);
 
-        if (docs && docs.length > 0) {
-          for (const d of docs) {
-            const id = d.customerId || d.patientId || '';
-            const match = id.match(/^CID-(\d+)$/i);
-            if (match) {
-              const num = parseInt(match[1], 10);
-              if (num > maxNum) maxNum = num;
-            }
-          }
+        for (const d of custDocs || []) {
+          trackCid(d.customerId);
+          trackCid(d.patientId);
         }
+        for (const v of visitDocs || []) trackCid(v.patientId);
+        for (const i of invDocs || []) trackCid(i.customerId);
+        for (const a of apptDocs || []) trackCid(a.customerId);
       }
     } catch (e) {
       console.error('Error querying max customerId in MongoDB:', e);
@@ -2484,10 +2524,28 @@ class ClinicService {
     });
   }
 
-  async deleteCustomer(id: string): Promise<{ deleted: boolean; name?: string; customerId?: string }> {
+  async deleteCustomer(
+    id: string,
+    options?: { purgeAll?: boolean; requesterRole?: string }
+  ): Promise<{
+    deleted: boolean;
+    name?: string;
+    customerId?: string;
+    deletedCounts?: { visits: number; invoices: number; appointments: number; packages: number };
+  }> {
     let targetName = '';
     let targetCid = '';
+    let targetOidStr = '';
     let foundAny = false;
+    const deletedCounts = { visits: 0, invoices: 0, appointments: 0, packages: 0 };
+    const wantPurgeAll = Boolean(options?.purgeAll);
+    const isAdmin = String(options?.requesterRole || '').toLowerCase() === 'admin';
+
+    if (wantPurgeAll && !isAdmin) {
+      throw new Error('Unauthorized: Only Admin can permanently delete all linked invoices and clinical records.');
+    }
+
+    const allowPurgeAll = wantPurgeAll && isAdmin;
 
     try {
       const db = await connectToDatabase();
@@ -2500,29 +2558,71 @@ class ClinicService {
         const custDoc = await (Customer as any).findOne(query).lean();
         if (custDoc) {
           targetName = custDoc.name || 'Patient';
-          targetCid = custDoc.customerId || (custDoc as any).patientId || String(custDoc._id);
+          targetOidStr = String(custDoc._id);
+          targetCid = custDoc.customerId || (custDoc as any).patientId || targetOidStr;
+          const idRefs = Array.from(new Set([targetCid, targetOidStr, (custDoc as any).patientId].filter(Boolean)));
 
-          // Protect financial audit trail: prevent deleting patients who have Paid invoices
-          const paidInvoice = await (Invoice as any).findOne({ customerId: targetCid, status: 'Paid' }).select('invoiceNo').lean();
-          if (paidInvoice) {
-            throw new Error(`Cannot delete "${targetName}" because paid invoice (${paidInvoice.invoiceNo}) exists.`);
+          if (!allowPurgeAll) {
+            // Protect financial audit trail for non-full deletes
+            const paidInvoice = await (Invoice as any)
+              .findOne({ customerId: { $in: idRefs }, status: 'Paid' })
+              .select('invoiceNo')
+              .lean();
+            if (paidInvoice) {
+              throw new Error(
+                `Cannot delete "${targetName}" because paid invoice (${paidInvoice.invoiceNo}) exists. Admin can use "Delete All (Incl. Invoices)" to remove all linked records.`
+              );
+            }
           }
 
           foundAny = true;
-          await (Customer as any).deleteOne({ _id: custDoc._id });
 
-          // Clean up active/waiting (non-completed) queue entries for this deleted entry without erasing Done clinical history
-          await (Visit as any).deleteMany({
-            $or: [
-              { patientId: targetCid },
-              ...(custDoc.mobile ? [{ patientPhone: custDoc.mobile }] : []),
-            ],
-            status: { $ne: 'Done' },
-          });
+          if (allowPurgeAll) {
+            // Collect any R2 clinical images attached to visits before deleting DB records
+            const visitsToPurge = await (Visit as any)
+              .find({ patientId: { $in: idRefs } })
+              .select('clinicalImages prescriptionImage')
+              .lean();
+            const imageUrls = (visitsToPurge || []).flatMap((v: any) => {
+              const urls: string[] = [];
+              if (Array.isArray(v.clinicalImages)) {
+                for (const img of v.clinicalImages) {
+                  if (img?.url) urls.push(img.url);
+                }
+              }
+              if (v.prescriptionImage) urls.push(v.prescriptionImage);
+              return urls;
+            });
+            if (imageUrls.length > 0) {
+              await deleteMultipleFromR2(imageUrls).catch((err) =>
+                console.warn('Non-blocking R2 cleanup failure during admin full patient delete:', err)
+              );
+            }
+
+            const [visDel, invDel, apptDel, pkgDel] = await Promise.all([
+              (Visit as any).deleteMany({ patientId: { $in: idRefs } }),
+              (Invoice as any).deleteMany({ customerId: { $in: idRefs } }),
+              (Appointment as any).deleteMany({ customerId: { $in: idRefs } }),
+              (CustomerPackage as any).deleteMany({ customerId: { $in: idRefs } }),
+            ]);
+            deletedCounts.visits = visDel?.deletedCount || 0;
+            deletedCounts.invoices = invDel?.deletedCount || 0;
+            deletedCounts.appointments = apptDel?.deletedCount || 0;
+            deletedCounts.packages = pkgDel?.deletedCount || 0;
+          } else {
+            // Clean up active/waiting (non-completed) queue entries for this deleted entry without erasing Done clinical history
+            const visDel = await (Visit as any).deleteMany({
+              patientId: { $in: idRefs },
+              status: { $ne: 'Done' },
+            });
+            deletedCounts.visits = visDel?.deletedCount || 0;
+          }
+
+          await (Customer as any).deleteOne({ _id: custDoc._id });
         }
       }
     } catch (e: any) {
-      if (e?.message?.includes('Cannot delete')) {
+      if (e?.message?.includes('Cannot delete') || e?.message?.includes('Unauthorized')) {
         throw e;
       }
       console.error('deleteCustomer DB error:', e);
@@ -2535,9 +2635,11 @@ class ClinicService {
     if (memIdx !== -1) {
       const memCust = this.customers[memIdx];
       const cidToCheck = targetCid || memCust.customerId;
-      const hasPaidMemInv = this.invoices.some((inv) => inv.customerId === cidToCheck && inv.status === 'Paid');
-      if (hasPaidMemInv) {
-        throw new Error(`Cannot delete "${memCust.name}" because paid billing records exist.`);
+      if (!allowPurgeAll) {
+        const hasPaidMemInv = this.invoices.some((inv) => inv.customerId === cidToCheck && inv.status === 'Paid');
+        if (hasPaidMemInv) {
+          throw new Error(`Cannot delete "${memCust.name}" because paid billing records exist.`);
+        }
       }
       targetName = targetName || memCust.name;
       targetCid = targetCid || cidToCheck;
@@ -2545,19 +2647,27 @@ class ClinicService {
       foundAny = true;
     }
 
-    if (targetCid) {
-      this.visits = this.visits.filter((v) => !(v.patientId === targetCid && v.status !== 'Done'));
+    const memRefs = new Set([targetCid, targetOidStr, id].filter(Boolean));
+    if (memRefs.size > 0) {
+      if (allowPurgeAll) {
+        this.visits = this.visits.filter((v) => !memRefs.has(v.patientId));
+        this.invoices = this.invoices.filter((inv) => !memRefs.has(inv.customerId || ''));
+        this.appointments = this.appointments.filter((a) => !memRefs.has(a.customerId || ''));
+        this.customerPackages = this.customerPackages.filter((cp) => !memRefs.has(cp.customerId));
+      } else if (targetCid) {
+        this.visits = this.visits.filter((v) => !(v.patientId === targetCid && v.status !== 'Done'));
+      }
     }
 
     if (!foundAny) {
       throw new Error('Patient record not found');
     }
 
-    return { deleted: true, name: targetName, customerId: targetCid };
+    return { deleted: true, name: targetName, customerId: targetCid, deletedCounts };
   }
 
-  async deletePatient(id: string) {
-    return this.deleteCustomer(id);
+  async deletePatient(id: string, options?: { purgeAll?: boolean; requesterRole?: string }) {
+    return this.deleteCustomer(id, options);
   }
 
   // ================= PACKAGES MASTER & SITTINGS (M4 - Phase 2) =================
@@ -3272,35 +3382,27 @@ class ClinicService {
     const patientId = data.patientId || `CID-${Date.now()}`;
     const patientPhone = data.patientPhone || '';
 
-    // CR-04: Compute sequential consultationNumber (1, 2, 3...) per permanent patient
+    // CR-04: Compute sequential consultationNumber (1, 2, 3...) strictly for this patient identity
     let nextConsultationNum = 1;
+    const targetIdentity = { patientId, patientName: data.patientName, patientPhone };
     try {
       const db = await connectToDatabase();
       if (db) {
         const matchOr: any[] = [{ patientId }];
         if (patientPhone) matchOr.push({ patientPhone });
-        const existingVisits = await (Visit as any)
+        const rawVisits = await (Visit as any)
           .find({ $or: matchOr })
-          .select('consultationNumber createdAt')
+          .select('patientId patientName patientPhone consultationNumber createdAt')
           .sort({ createdAt: 1 })
           .lean();
-        if (existingVisits && existingVisits.length > 0) {
-          const maxNum = existingVisits.reduce((acc: number, v: any, idx: number) => {
-            const num = typeof v.consultationNumber === 'number' ? v.consultationNumber : idx + 1;
-            return Math.max(acc, num);
-          }, 0);
-          nextConsultationNum = maxNum + 1;
+        const existingVisits = (rawVisits || []).filter((v: any) => isSamePatientIdentity(v, targetIdentity));
+        if (existingVisits.length > 0) {
+          nextConsultationNum = existingVisits.length + 1;
         }
       } else {
-        const existingMem = this.visits.filter(
-          v => v.patientId === patientId || (patientPhone && v.patientPhone === patientPhone)
-        );
+        const existingMem = this.visits.filter((v) => isSamePatientIdentity(v, targetIdentity));
         if (existingMem.length > 0) {
-          const maxNum = existingMem.reduce(
-            (acc, v, idx) => Math.max(acc, v.consultationNumber || idx + 1),
-            0
-          );
-          nextConsultationNum = maxNum + 1;
+          nextConsultationNum = existingMem.length + 1;
         }
       }
     } catch (e) {

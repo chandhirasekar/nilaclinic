@@ -210,7 +210,7 @@ function QuickSalePOSContent() {
           );
         }
       })
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => setIsLoadingRecent(false));
   };
 
@@ -316,7 +316,7 @@ function QuickSalePOSContent() {
             gender: 'Female',
           } as any);
         }
-      } catch {}
+      } catch { }
     };
 
     if (prefilledAppointmentKeyRef.current !== urlKey) {
@@ -394,23 +394,30 @@ function QuickSalePOSContent() {
 
   // Load customer packages & bill/visit activity when selectedCustomer changes
   useEffect(() => {
+    let cancelled = false;
     if (selectedCustomer) {
       fetch(`/api/packages/customer?customerId=${selectedCustomer.customerId || selectedCustomer._id}`)
         .then((res) => res.json())
         .then((data) => {
+          if (cancelled) return;
           if (data.success) {
             setCustomerPackages(data.data || []);
           } else {
             setCustomerPackages([]);
           }
         })
-        .catch(() => setCustomerPackages([]));
+        .catch(() => {
+          if (!cancelled) setCustomerPackages([]);
+        });
       loadCustomerActivity(selectedCustomer);
     } else {
       setCustomerPackages([]);
       setCustomerActivity(null);
       setSelectedActivityBill(null);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [selectedCustomer]);
 
   // 300ms Debounced mobile lookup (avoids firing API queries on every keystroke)
@@ -418,26 +425,38 @@ function QuickSalePOSContent() {
 
   useEffect(() => {
     const mob = debouncedSearchMobile.trim();
-    if (mob.length >= 4) {
-      fetch(`/api/customers?mobile=${encodeURIComponent(mob)}`)
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success) {
-            setMatchingCustomers(data.data || []);
-            if (data.data.length === 1 && !selectedCustomer) {
-              setSelectedCustomer(data.data[0]);
-            }
-          }
-        })
-        .catch(() => { });
-    } else {
+    if (mob.length < 4) {
       setMatchingCustomers([]);
+      return;
     }
+
+    const controller = new AbortController();
+    fetch(`/api/customers?mobile=${encodeURIComponent(mob)}`, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (data.success) {
+          setMatchingCustomers(data.data || []);
+          if (data.data.length === 1 && !selectedCustomer) {
+            setSelectedCustomer(data.data[0]);
+          }
+        }
+      })
+      .catch(() => { });
+
+    return () => {
+      controller.abort();
+    };
   }, [debouncedSearchMobile]);
 
   const handleMobileLookup = (mob: string) => {
+    const hadLoadedCustomerOrBill = Boolean(selectedCustomer || selectedVisitId || activeInvoiceNo);
+    if (hadLoadedCustomerOrBill) {
+      handleReset(mob);
+      setShowInlineAddClient(false);
+      return;
+    }
     setSearchMobile(mob);
-    setSelectedCustomer(null);
     setShowInlineAddClient(false);
   };
 
@@ -594,8 +613,8 @@ function QuickSalePOSContent() {
     discountType === 'percent'
       ? isNaN(rawDiscountNum) || rawDiscountNum < 0 || rawDiscountNum > maxAllowedDiscountPct
       : isNaN(rawDiscountNum) ||
-        rawDiscountNum < 0 ||
-        (maxAllowedDiscountPct < 100 && rawDiscountNum > maxFlatDiscountAllowed);
+      rawDiscountNum < 0 ||
+      (maxAllowedDiscountPct < 100 && rawDiscountNum > maxFlatDiscountAllowed);
 
   const safeDiscountVal = isNaN(rawDiscountNum) ? 0 : Math.max(0, rawDiscountNum);
   if (discountType === 'percent') {
@@ -813,20 +832,24 @@ function QuickSalePOSContent() {
     }
   };
 
-  const handleReset = () => {
+  const handleReset = (nextSearchMobile = '') => {
     setActiveInvoiceNo(null);
     setSelectedVisitId(null);
     setSelectedAppointmentId(null);
     prefilledAppointmentKeyRef.current = null;
     setItems([]);
     setSelectedCustomer(null);
+    setCustomerPackages([]);
     setCustomerActivity(null);
     setSelectedActivityBill(null);
     setShowBillActivityModal(false);
-    setSearchMobile('');
+    setShowInlineAddClient(false);
+    setSearchMobile(nextSearchMobile);
     setMatchingCustomers([]);
+    setDiscountType('percent');
     setDiscountValue(0);
     setTipAmount(0);
+    setTipStaffName('');
     setRemarks('');
     setCashTendered(0);
     const initialMap: Record<string, number> = {};
@@ -908,7 +931,7 @@ function QuickSalePOSContent() {
               </div>
               <button
                 type="button"
-                onClick={handleReset}
+                onClick={() => handleReset()}
                 className="text-amber-900 underline hover:text-amber-950 font-bold ml-2 text-sm"
               >
                 Cancel / New Ticket
@@ -926,10 +949,7 @@ function QuickSalePOSContent() {
                     <span>✓ {selectedCustomer.name} {selectedCustomer.customerId ? `(${selectedCustomer.customerId})` : ''}</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectedCustomer(null);
-                        setSearchMobile('');
-                      }}
+                      onClick={() => handleReset()}
                       className="text-emerald-600 hover:text-rose-600 cursor-pointer"
                       title="Change customer"
                     >
@@ -1007,11 +1027,10 @@ function QuickSalePOSContent() {
                     setShowRecentActivity(next);
                     if (next) loadRecentConsultations();
                   }}
-                  className={`px-3.5 py-2 rounded-xl text-sm font-bold flex items-center space-x-1.5 whitespace-nowrap transition-all shadow-xs cursor-pointer ${
-                    recentConsultations.length > 0
+                  className={`px-3.5 py-2 rounded-xl text-sm font-bold flex items-center space-x-1.5 whitespace-nowrap transition-all shadow-xs cursor-pointer ${recentConsultations.length > 0
                       ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200'
-                  }`}
+                    }`}
                   title="Load completed doctor consultations"
                 >
                   {isLoadingRecent ? (
@@ -1254,12 +1273,12 @@ function QuickSalePOSContent() {
                     {isLoadingActivity
                       ? '...'
                       : customerActivity?.lastVisitDate
-                      ? new Date(customerActivity.lastVisitDate).toLocaleDateString('en-IN', {
+                        ? new Date(customerActivity.lastVisitDate).toLocaleDateString('en-IN', {
                           day: '2-digit',
                           month: 'short',
                           year: 'numeric',
                         })
-                      : 'First Visit'}
+                        : 'First Visit'}
                   </div>
                 </div>
                 <div className="p-3 text-center flex flex-col justify-center">
@@ -1277,11 +1296,10 @@ function QuickSalePOSContent() {
             <div className="flex items-center justify-between text-sm font-black text-slate-900 border-b border-slate-100 pb-2.5">
               <span>2. Line Items ({items.length})</span>
               <span
-                className={`text-xs font-bold px-2 py-0.5 rounded-md border ${
-                  canEditCatalogPrice
+                className={`text-xs font-bold px-2 py-0.5 rounded-md border ${canEditCatalogPrice
                     ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
                     : 'text-amber-700 bg-amber-50 border-amber-200'
-                }`}
+                  }`}
               >
                 {canEditCatalogPrice ? 'Prices editable per item' : 'Prices locked for Staff (Admin rule)'}
               </span>
@@ -1364,12 +1382,11 @@ function QuickSalePOSContent() {
                               const raw = e.target.value === '' ? 0 : parseFloat(e.target.value);
                               updateItemField(idx, 'discountPercent', isNaN(raw) ? 0 : raw);
                             }}
-                            className={`w-16 text-center bg-slate-50 border rounded-lg py-1 text-sm font-semibold ${
-                              (Number(it.discountPercent) || 0) < 0 ||
-                              (Number(it.discountPercent) || 0) > maxAllowedDiscountPct
+                            className={`w-16 text-center bg-slate-50 border rounded-lg py-1 text-sm font-semibold ${(Number(it.discountPercent) || 0) < 0 ||
+                                (Number(it.discountPercent) || 0) > maxAllowedDiscountPct
                                 ? 'border-rose-500 bg-rose-50 text-rose-700'
                                 : 'border-slate-200'
-                            }`}
+                              }`}
                           />
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-black text-slate-900 text-sm">₹{it.total}</td>
@@ -1474,9 +1491,8 @@ function QuickSalePOSContent() {
                       setDiscountValue(isNaN(val) ? 0 : Math.min(subtotal, val));
                     }
                   }}
-                  className={`w-32 px-3 py-1.5 bg-slate-50 border rounded-lg font-bold text-sm ${
-                    invalidBillDiscount ? 'border-rose-500 bg-rose-50 text-rose-700' : 'border-slate-200'
-                  }`}
+                  className={`w-32 px-3 py-1.5 bg-slate-50 border rounded-lg font-bold text-sm ${invalidBillDiscount ? 'border-rose-500 bg-rose-50 text-rose-700' : 'border-slate-200'
+                    }`}
                 />
               </div>
               {invalidBillDiscount || invalidRowDiscount ? (
@@ -1726,7 +1742,7 @@ function QuickSalePOSContent() {
 
             <button
               type="button"
-              onClick={handleReset}
+              onClick={() => handleReset()}
               className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl flex items-center justify-center space-x-1.5 transition-all"
             >
               <RotateCcw className="w-4 h-4" />
@@ -2216,10 +2232,10 @@ function QuickSalePOSContent() {
                             <div className="flex items-center space-x-1.5 truncate pr-2">
                               <span
                                 className={`text-[9px] uppercase font-bold px-1 py-0.2 rounded ${it.type === 'product'
-                                    ? 'bg-sky-50 text-sky-700'
-                                    : it.type === 'package'
-                                      ? 'bg-purple-50 text-purple-700'
-                                      : 'bg-emerald-50 text-emerald-700'
+                                  ? 'bg-sky-50 text-sky-700'
+                                  : it.type === 'package'
+                                    ? 'bg-purple-50 text-purple-700'
+                                    : 'bg-emerald-50 text-emerald-700'
                                   }`}
                               >
                                 {it.type === 'product' ? 'Product' : it.type === 'package' ? 'Package' : 'Service'}
@@ -2320,9 +2336,8 @@ function QuickSalePOSContent() {
                           <tr
                             key={bill._id || bill.invoiceNo}
                             onClick={() => setSelectedActivityBill(bill)}
-                            className={`cursor-pointer transition-colors ${
-                              isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
-                            }`}
+                            className={`cursor-pointer transition-colors ${isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                              }`}
                           >
                             <td className="px-3.5 py-2.5 font-mono font-bold text-slate-900">
                               {bill.invoiceNo}
@@ -2339,11 +2354,10 @@ function QuickSalePOSContent() {
                             </td>
                             <td className="px-3.5 py-2.5 text-center">
                               <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  bill.status === 'Paid'
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${bill.status === 'Paid'
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : 'bg-amber-100 text-amber-800'
-                                }`}
+                                  }`}
                               >
                                 {bill.status}
                               </span>
@@ -2355,11 +2369,10 @@ function QuickSalePOSContent() {
                                   e.stopPropagation();
                                   setSelectedActivityBill(bill);
                                 }}
-                                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition ${
-                                  isSelected
+                                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition ${isSelected
                                     ? 'bg-blue-600 text-white shadow-2xs'
                                     : 'text-blue-600 hover:bg-blue-50'
-                                }`}
+                                  }`}
                               >
                                 View
                               </button>

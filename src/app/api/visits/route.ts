@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import clinicService, { getLocalDateString, getCalendarDayBounds } from '@/lib/clinicService';
+import clinicService, { getLocalDateString, getCalendarDayBounds, isSamePatientIdentity } from '@/lib/clinicService';
 import { getStoreAliases } from '@/lib/storeHelpers';
 import { deleteMultipleFromR2 } from '@/lib/r2';
 
@@ -10,6 +10,7 @@ export async function GET(req: Request) {
     const doctorId = searchParams.get('doctorId') || undefined;
     const status = searchParams.get('status') || undefined;
     const patientId = searchParams.get('patientId') || undefined;
+    const patientName = searchParams.get('patientName') || undefined;
     const patientPhone = searchParams.get('patientPhone') || undefined;
     const unreadOnly = searchParams.get('unread') === 'true';
     const todayOnly = searchParams.get('todayOnly') === 'true';
@@ -49,17 +50,13 @@ export async function GET(req: Request) {
       visits = visits.filter((v) => !v.billId);
     }
 
-    if (patientId || patientPhone) {
-      visits = visits.filter(
-        v =>
-          (patientId && v.patientId === patientId) ||
-          (patientPhone && v.patientPhone && v.patientPhone === patientPhone)
+    if (patientId || patientPhone || patientName) {
+      visits = visits.filter((v) =>
+        isSamePatientIdentity(v, { patientId, patientPhone, patientName })
       );
-      // Sort chronologically and ensure deterministic sequential consultationNumber (1, 2, 3...)
+      // Sort chronologically and assign clean sequential consultationNumber (1, 2, 3...) for this patient only
       visits.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-      let seq = 0;
-      visits = visits.map((v) => {
-        seq = Math.max(seq + 1, typeof v.consultationNumber === 'number' ? v.consultationNumber : seq + 1);
+      visits = visits.map((v, idx) => {
         const images =
           v.clinicalImages && v.clinicalImages.length > 0
             ? v.clinicalImages
@@ -68,7 +65,7 @@ export async function GET(req: Request) {
             : [];
         return {
           ...v,
-          consultationNumber: typeof v.consultationNumber === 'number' ? v.consultationNumber : seq,
+          consultationNumber: idx + 1,
           clinicalImages: images,
         };
       });
@@ -210,7 +207,7 @@ export async function POST(req: Request) {
     const existingVisits = await clinicService.getVisits(targetStore);
     const existingActiveVisit = existingVisits.find(
       (v) =>
-        (v.patientId === patientId || (patientPhone && v.patientPhone === patientPhone)) &&
+        isSamePatientIdentity(v, { patientId, patientName, patientPhone }) &&
         (v.status === 'Waiting' || v.status === 'In consultation')
     );
 

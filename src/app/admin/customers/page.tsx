@@ -7,6 +7,7 @@ import { useClinic } from '@/context/ClinicContext';
 import { useDebounce } from '@/hooks/useDebounce';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
+import DeletePatientModal from '@/components/admin/DeletePatientModal';
 
 export default function CustomersCRMPage() {
   const { selectedStore, user } = useClinic();
@@ -23,6 +24,8 @@ export default function CustomersCRMPage() {
   const [duplicateError, setDuplicateError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ICustomer | null>(null);
+  const [deleteError, setDeleteError] = useState('');
 
   const [newCustomer, setNewCustomer] = useState({
     name: '',
@@ -107,31 +110,37 @@ export default function CustomersCRMPage() {
     }
   };
 
-  const handleDeleteCustomer = async (c: ICustomer) => {
-    const targetId = String(c._id || c.customerId);
+  const handleDeleteCustomer = (c: ICustomer) => {
+    setDeleteError('');
+    setDeleteTarget(c);
+  };
+
+  const confirmDeleteCustomer = async (purgeAll: boolean) => {
+    if (!deleteTarget) return;
+    const targetId = String(deleteTarget._id || deleteTarget.customerId);
     if (!targetId || deletingCustomerId) return;
 
-    const confirmed = window.confirm(
-      `Delete patient CRM entry "${c.name}" (${c.customerId})?`
-    );
-    if (!confirmed) return;
-
     setDeletingCustomerId(targetId);
+    setDeleteError('');
     try {
-      const res = await fetch(`/api/customers?id=${encodeURIComponent(targetId)}`, {
-        method: 'DELETE',
-        headers: {
-          ...(user?.role ? { 'x-user-role': user.role } : {}),
-        },
-      });
+      const res = await fetch(
+        `/api/customers?id=${encodeURIComponent(targetId)}${purgeAll ? '&purgeAll=true' : ''}`,
+        {
+          method: 'DELETE',
+          headers: {
+            ...(user?.role ? { 'x-user-role': user.role } : {}),
+          },
+        }
+      );
       const data = await res.json();
       if (data.success) {
+        setDeleteTarget(null);
         await loadCustomers(1, false);
       } else {
-        alert(data.message || 'Failed to delete patient record');
+        setDeleteError(data.message || 'Failed to delete patient record');
       }
     } catch (err: any) {
-      alert(err?.message || 'Error deleting patient record');
+      setDeleteError(err?.message || 'Error deleting patient record');
     } finally {
       setDeletingCustomerId(null);
     }
@@ -397,6 +406,22 @@ export default function CustomersCRMPage() {
           </div>
         </div>
       )}
+
+      <DeletePatientModal
+        isOpen={Boolean(deleteTarget)}
+        patientName={deleteTarget?.name || ''}
+        patientCode={deleteTarget?.customerId || ''}
+        isAdmin={user?.role?.toLowerCase() === 'admin'}
+        isDeleting={Boolean(deletingCustomerId)}
+        errorMessage={deleteError}
+        onClose={() => {
+          if (!deletingCustomerId) {
+            setDeleteTarget(null);
+            setDeleteError('');
+          }
+        }}
+        onConfirm={confirmDeleteCustomer}
+      />
     </div>
   );
 }

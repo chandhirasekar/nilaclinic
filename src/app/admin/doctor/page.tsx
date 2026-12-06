@@ -25,6 +25,7 @@ import {
   Save,
   Loader2,
   Package,
+  Calendar,
 } from 'lucide-react';
 import { IVisit, ICustomer, IClinicalImage, IProduct, IPrescribedProduct } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
@@ -41,8 +42,16 @@ interface IPrescriptionRow {
   instructions: string;
 }
 
+function getLocalTodayYMD(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
 export default function DoctorPanelPage() {
   const { user, selectedStore, refreshDoctorAlerts, isInitialized } = useClinic();
+  const [selectedDate, setSelectedDate] = useState<string>(() => getLocalTodayYMD());
+  const todayYMD = getLocalTodayYMD();
   const [visits, setVisits] = useState<IVisit[]>([]);
   const [selectedVisit, setSelectedVisit] = useState<IVisit | null>(null);
   const [patientConsultations, setPatientConsultations] = useState<IVisit[]>([]);
@@ -95,17 +104,19 @@ export default function DoctorPanelPage() {
   const canEditCompleted = user?.role === 'doctor' || user?.role === 'admin';
 
   // Poll doctor visits cleanly without overlapping requests
-  const fetchVisits = async () => {
-    if (!isInitialized || isFetchingVisitsRef.current) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
+  const fetchVisits = async (dateVal: string = selectedDate, force: boolean = false) => {
+    if (!isInitialized || (!force && isFetchingVisitsRef.current)) return;
+    if (!force && typeof document !== 'undefined' && document.hidden) return;
     isFetchingVisitsRef.current = true;
     const currentReqId = ++latestRequestIdRef.current;
 
     try {
       const doctorId = user?.role === 'doctor' ? user._id || user.email : undefined;
+      const tzOffset = new Date().getTimezoneOffset();
+      const dateParams = dateVal ? `&date=${encodeURIComponent(dateVal)}&tzOffset=${tzOffset}` : '';
       const url = doctorId
-        ? `/api/visits?storeCode=${selectedStore}&doctorId=${doctorId}`
-        : `/api/visits?storeCode=${selectedStore}`;
+        ? `/api/visits?storeCode=${selectedStore}&doctorId=${encodeURIComponent(doctorId)}${dateParams}`
+        : `/api/visits?storeCode=${selectedStore}${dateParams}`;
 
       const res = await fetch(url);
       const data = await res.json();
@@ -115,24 +126,26 @@ export default function DoctorPanelPage() {
     } catch (err) {
       console.error('fetchVisits error:', err);
     } finally {
-      isFetchingVisitsRef.current = false;
-      setLoading(false);
+      if (currentReqId === latestRequestIdRef.current) {
+        isFetchingVisitsRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     if (!isInitialized) return;
-    fetchVisits();
-    const interval = setInterval(fetchVisits, 25000);
+    fetchVisits(selectedDate, true);
+    const interval = setInterval(() => fetchVisits(selectedDate), 25000);
     const handleVisibility = () => {
-      if (!document.hidden) fetchVisits();
+      if (!document.hidden) fetchVisits(selectedDate);
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [selectedStore, user?._id, user?.role, isInitialized]);
+  }, [selectedStore, user?._id, user?.role, isInitialized, selectedDate]);
 
   useEffect(() => {
     if (!isInitialized) return;
@@ -280,15 +293,20 @@ export default function DoctorPanelPage() {
     try {
       const historyStoreScope = sharingOfCaseNotes ? 'ALL' : selectedStore;
       const [custRes, patientVisitsRes] = await Promise.all([
-        fetch(`/api/customers?search=${encodeURIComponent(visit.patientPhone || visit.patientName)}`),
+        fetch(`/api/customers?search=${encodeURIComponent(visit.patientId || visit.patientPhone || visit.patientName)}`),
         fetch(
-          `/api/visits?storeCode=${historyStoreScope}&patientId=${encodeURIComponent(visit.patientId)}&patientPhone=${encodeURIComponent(visit.patientPhone || '')}`
+          `/api/visits?storeCode=${historyStoreScope}&patientId=${encodeURIComponent(visit.patientId)}&patientPhone=${encodeURIComponent(visit.patientPhone || '')}&patientName=${encodeURIComponent(visit.patientName || '')}`
         ),
       ]);
 
       const custData = await custRes.json();
       if (custData.success && custData.data?.length > 0) {
-        setPatientProfile(custData.data[0]);
+        const listCust: ICustomer[] = custData.data;
+        const exactCust =
+          listCust.find((c) => c.customerId === visit.patientId || (c as any).patientId === visit.patientId) ||
+          listCust.find((c) => c.name?.trim().toLowerCase() === visit.patientName?.trim().toLowerCase()) ||
+          listCust[0];
+        setPatientProfile(exactCust || null);
       } else {
         setPatientProfile(null);
       }
@@ -856,7 +874,7 @@ export default function DoctorPanelPage() {
     loadMore: loadMoreVisits,
     visibleCount: visibleVisitsCount,
     totalCount: totalVisitsCount,
-  } = useInfiniteSlice(displayedVisits, 10, `${selectedStore}|${queueFilter}|${patientSearch}`);
+  } = useInfiniteSlice(displayedVisits, 10, `${selectedStore}|${queueFilter}|${patientSearch}|${selectedDate}`);
 
   const isCompletedVisit = selectedVisit?.status === 'Done';
   const isReadOnly = Boolean(isCompletedVisit && !isEditingCompleted);
@@ -939,17 +957,52 @@ export default function DoctorPanelPage() {
               'linear-gradient(90deg, rgba(6,78,86,0.98) 0%, rgba(10,99,109,0.94) 38%, rgba(13,115,123,0.68) 58%, rgba(255,255,255,0.06) 82%, rgba(255,255,255,0) 100%)',
           }}
         />
-        <div className="relative z-10 px-6 py-5 sm:px-7 sm:py-6 flex items-center space-x-4 max-w-2xl">
-          <div className="w-12 h-12 rounded-xl bg-white/15 backdrop-blur-xs border border-white/20 flex items-center justify-center shrink-0 shadow-xs">
-            <Stethoscope className="w-6 h-6 text-white" />
+        <div className="relative z-10 w-full px-6 py-5 sm:px-7 sm:py-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="flex items-center space-x-4 max-w-2xl">
+            <div className="w-12 h-12 rounded-xl bg-white/15 backdrop-blur-xs border border-white/20 flex items-center justify-center shrink-0 shadow-xs">
+              <Stethoscope className="w-6 h-6 text-white" />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-[22px] font-bold tracking-tight text-white leading-snug">
+                Doctor Clinical Workspace
+              </h1>
+              <p className="text-xs sm:text-[13px] text-teal-50/90 font-normal mt-0.5">
+                Manage consultations, case notes, prescriptions, and patient history efficiently.
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl sm:text-[22px] font-bold tracking-tight text-white leading-snug">
-              Doctor Clinical Workspace
-            </h1>
-            <p className="text-xs sm:text-[13px] text-teal-50/90 font-normal mt-0.5">
-              Manage consultations, case notes, prescriptions, and patient history efficiently.
-            </p>
+
+          {/* Date Picker (Defaults to exact Today only) */}
+          <div className="flex flex-wrap items-center gap-1.5 bg-white/95 backdrop-blur-sm border border-teal-100/80 rounded-xl px-3 py-2 shadow-sm self-start md:self-auto">
+            <Calendar className="w-4 h-4 text-[#0d6e75] shrink-0" />
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="bg-transparent text-xs sm:text-sm font-bold text-slate-800 outline-none cursor-pointer"
+              title="Filter Doctor Queue & KPIs by Date (Defaults to Today)"
+            />
+            {selectedDate !== todayYMD && (
+              <button
+                type="button"
+                onClick={() => setSelectedDate(todayYMD)}
+                className="px-2 py-1 text-[11px] font-bold bg-teal-50 text-[#0d6e75] hover:bg-teal-100 border border-teal-200/70 rounded-lg transition cursor-pointer"
+              >
+                Today
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedDate(selectedDate ? '' : todayYMD)}
+              className={`px-2 py-1 text-[11px] font-bold rounded-lg transition cursor-pointer ${
+                selectedDate === ''
+                  ? 'bg-[#08535b] text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+              title={selectedDate === '' ? 'Switch back to Today only' : 'Show all dates'}
+            >
+              All Dates
+            </button>
           </div>
         </div>
       </div>
@@ -1002,14 +1055,23 @@ export default function DoctorPanelPage() {
         {/* Left: Patients Queue */}
         <div className="lg:col-span-5 space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-3.5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <h3 className="font-bold text-slate-900 text-base flex items-center space-x-2">
-                <span>Patients Queue</span>
+                <span>
+                  {selectedDate === todayYMD
+                    ? "Today's Queue"
+                    : selectedDate
+                      ? `Queue (${selectedDate})`
+                      : 'Patients Queue'}
+                </span>
                 <span className="bg-teal-50 text-[#0d6e75] border border-teal-200/70 px-2.5 py-0.5 rounded-full text-xs font-bold">
                   {displayedVisits.length}
                 </span>
               </h3>
-              <span className="text-xs text-slate-500 font-medium">Store: {selectedStore}</span>
+              <span className="text-xs text-slate-500 font-medium">
+                Store: {selectedStore}
+                {selectedDate ? ` · ${selectedDate === todayYMD ? 'Today Only' : selectedDate}` : ' · All Dates'}
+              </span>
             </div>
 
             {/* Filter Tabs */}
@@ -1073,11 +1135,17 @@ export default function DoctorPanelPage() {
               <div className="py-12 text-center text-slate-500 text-sm">
                 {patientSearch
                   ? `No patients matching "${patientSearch}".`
-                  : queueFilter === 'active'
-                    ? `No patients currently waiting for consultation in store [${selectedStore}].`
-                    : queueFilter === 'done'
-                      ? `No consultations completed yet for store [${selectedStore}].`
-                      : `No patient consultations found for store [${selectedStore}].`}
+                  : selectedDate
+                    ? queueFilter === 'active'
+                      ? `No patients waiting for consultation on ${selectedDate} in [${selectedStore}].`
+                      : queueFilter === 'done'
+                        ? `No consultations completed on ${selectedDate} in [${selectedStore}].`
+                        : `No patient consultations found on ${selectedDate} in [${selectedStore}].`
+                    : queueFilter === 'active'
+                      ? `No patients currently waiting for consultation in store [${selectedStore}].`
+                      : queueFilter === 'done'
+                        ? `No consultations completed yet for store [${selectedStore}].`
+                        : `No patient consultations found for store [${selectedStore}].`}
               </div>
             ) : (
               <div ref={queueScrollRef} className="space-y-3 max-h-[calc(100vh-310px)] overflow-y-auto pr-1">

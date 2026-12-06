@@ -24,6 +24,7 @@ import { ButtonLoader } from '@/components/ui/ButtonLoader';
 import { TableSkeleton } from '@/components/ui/skeletons/TableSkeleton';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
 import { canonicalStoreCode } from '@/lib/storeHelpers';
+import DeletePatientModal from '@/components/admin/DeletePatientModal';
 
 function getLocalTodayYMD(): string {
   const now = new Date();
@@ -47,6 +48,8 @@ export default function PatientEntryAndQueuePage() {
   const [isSubmittingReg, setIsSubmittingReg] = useState(false);
   const [isSubmittingAssign, setIsSubmittingAssign] = useState(false);
   const [deletingPatientId, setDeletingPatientId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<IPatient | null>(null);
+  const [deleteError, setDeleteError] = useState('');
   const latestPatientReqRef = useRef(0);
   const searchMountedRef = useRef(false);
   const todayYMD = getLocalTodayYMD();
@@ -354,32 +357,38 @@ export default function PatientEntryAndQueuePage() {
     }
   };
 
-  const handleDeletePatient = async (p: IPatient) => {
-    const pid = p.patientId || (p as any).customerId || p._id;
-    const targetId = String(p._id || pid);
+  const handleDeletePatient = (p: IPatient) => {
+    setDeleteError('');
+    setDeleteTarget(p);
+  };
+
+  const confirmDeletePatient = async (purgeAll: boolean) => {
+    if (!deleteTarget) return;
+    const pid = deleteTarget.patientId || (deleteTarget as any).customerId || deleteTarget._id;
+    const targetId = String(deleteTarget._id || pid);
     if (!targetId || deletingPatientId) return;
 
-    const confirmed = window.confirm(
-      `Delete patient entry "${p.name}" (${pid})? Any waiting queue entry for this patient will also be removed.`
-    );
-    if (!confirmed) return;
-
     setDeletingPatientId(targetId);
+    setDeleteError('');
     try {
-      const res = await fetch(`/api/patients?id=${encodeURIComponent(targetId)}`, {
-        method: 'DELETE',
-        headers: {
-          ...(user?.role ? { 'x-user-role': user.role } : {}),
-        },
-      });
+      const res = await fetch(
+        `/api/patients?id=${encodeURIComponent(targetId)}${purgeAll ? '&purgeAll=true' : ''}`,
+        {
+          method: 'DELETE',
+          headers: {
+            ...(user?.role ? { 'x-user-role': user.role } : {}),
+          },
+        }
+      );
       const data = await res.json();
       if (data.success) {
+        setDeleteTarget(null);
         await loadData();
       } else {
-        alert(data.message || 'Failed to delete patient entry');
+        setDeleteError(data.message || 'Failed to delete patient entry');
       }
     } catch (err: any) {
-      alert(err?.message || 'Error deleting patient entry');
+      setDeleteError(err?.message || 'Error deleting patient entry');
     } finally {
       setDeletingPatientId(null);
     }
@@ -1002,6 +1011,22 @@ export default function PatientEntryAndQueuePage() {
           </div>
         </div>
       )}
+
+      <DeletePatientModal
+        isOpen={Boolean(deleteTarget)}
+        patientName={deleteTarget?.name || ''}
+        patientCode={deleteTarget?.patientId || (deleteTarget as any)?.customerId || ''}
+        isAdmin={user?.role?.toLowerCase() === 'admin'}
+        isDeleting={Boolean(deletingPatientId)}
+        errorMessage={deleteError}
+        onClose={() => {
+          if (!deletingPatientId) {
+            setDeleteTarget(null);
+            setDeleteError('');
+          }
+        }}
+        onConfirm={confirmDeletePatient}
+      />
     </div>
   );
 }

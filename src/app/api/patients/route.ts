@@ -99,6 +99,7 @@ export async function DELETE(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
+    const purgeAll = searchParams.get('purgeAll') === 'true';
     const requesterRole = (req.headers.get('x-user-role') || '').toLowerCase();
 
     if (requesterRole && requesterRole !== 'admin' && requesterRole !== 'staff') {
@@ -108,17 +109,27 @@ export async function DELETE(req: Request) {
       );
     }
 
+    if (purgeAll && requesterRole !== 'admin') {
+      return NextResponse.json(
+        { success: false, message: 'Unauthorized: Only Admin can delete all linked invoices and clinical records.' },
+        { status: 403 }
+      );
+    }
+
     if (!id) {
       return NextResponse.json({ success: false, message: 'Patient ID is required' }, { status: 400 });
     }
 
-    const result = await clinicService.deletePatient(id);
+    const result = await clinicService.deletePatient(id, { purgeAll, requesterRole });
     return NextResponse.json({
       success: true,
-      message: `${result.name || 'Patient'} entry deleted successfully.`,
+      deletedCounts: result.deletedCounts,
+      message: purgeAll
+        ? `${result.name || 'Patient'} and all linked records deleted successfully.`
+        : `${result.name || 'Patient'} entry deleted successfully.`,
     });
   } catch (err: any) {
-    const status = err.message === 'Patient record not found' ? 404 : 400;
+    const status = err.message === 'Patient record not found' ? 404 : err.message?.startsWith('Unauthorized') ? 403 : 400;
     return NextResponse.json({ success: false, message: err.message }, { status });
   }
 }

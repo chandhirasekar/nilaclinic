@@ -1,0 +1,36 @@
+@'
+import json, os
+
+path = r'C:\Users\DELL\.gemini\antigravity\brain\9cc3af1e-7b93-4359-8fcc-4fe6ddcab659\.system_generated\logs\transcript_full.jsonl'
+candidates = []
+with open(path, 'r', encoding='utf-8') as f:
+    for idx, line in enumerate(f):
+        if 'BTH-1702' in line and 'BTS-2429' in line:
+            obj = json.loads(line)
+            candidates.append((idx, obj.get('type'), obj.get('source'), obj))
+print('candidates:', [(i, t, s) for i,t,s,_ in candidates])
+for i,t,s,obj in candidates:
+    def find_str(x):
+        if isinstance(x, str) and 'BTH-1702' in x and 'BTS-2429' in x and 'GLO PLUS TEBLET' in x:
+            return x
+        if isinstance(x, dict):
+            for v in x.values():
+                r = find_str(v)
+                if r: return r
+        if isinstance(x, list):
+            for v in x:
+                r = find_str(v)
+                if r: return r
+        return None
+    txt = find_str(obj)
+    if txt:
+        with open('scratch/raw_pasted_csv.txt', 'w', encoding='utf-8') as out:
+            out.write(txt)
+        lines = txt.splitlines()
+        print('Extracted lines:', len(lines), 'from step:', i, t, s)
+        print('First 3 lines:', lines[:3])
+        print('Last 3 lines:', lines[-3:])
+        break
+if os.path.exists('scratch/raw_last_msg.json'):
+    os.remove('scratch/raw_last_msg.json')
+'@ | python -
