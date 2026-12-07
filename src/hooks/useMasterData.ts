@@ -64,7 +64,12 @@ export function useMasterData(storeCode?: string) {
   const { data: settings, isLoading: loadingSettings } = useSWR<IClinicSettings>(
     '/api/masters/settings',
     fetcher,
-    swrConfig
+    {
+      revalidateOnFocus: true,
+      revalidateIfStale: true,
+      dedupingInterval: 5000,
+      keepPreviousData: true,
+    }
   );
 
   const { data: invoices, isLoading: loadingInvoices, mutate: mutateInvoices } = useSWR<IInvoice[]>(
