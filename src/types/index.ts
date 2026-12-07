@@ -167,6 +167,8 @@ export interface IQuickSaleItem {
   quantity: number;
   price: number;
   discountPercent?: number;
+  discountAmount?: number;
+  discountInputMode?: 'percent' | 'amount';
   total: number;
   packageId?: string;
   packageServiceName?: string;

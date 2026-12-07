@@ -47,6 +47,7 @@ import { useMasterData } from '@/hooks/useMasterData';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
 import { PosGridSkeleton } from '@/components/ui/skeletons/PosGridSkeleton';
 import PackageSchedulerModal from '@/components/admin/PackageSchedulerModal';
+import { calculateLineItem, round2 } from '@/lib/billingCalculations';
 
 function QuickSalePOSContent() {
   const { user, selectedStore, stores, currentStoreObj } = useClinic();
@@ -357,6 +358,7 @@ function QuickSalePOSContent() {
         quantity: 1,
         price: unitPrice,
         discountPercent: 0,
+        discountAmount: 0,
         total: unitPrice,
       },
     ]);
@@ -512,6 +514,7 @@ function QuickSalePOSContent() {
       quantity: 1,
       price: item.price,
       discountPercent: 0,
+      discountAmount: 0,
       total: item.price,
     };
 
@@ -533,6 +536,7 @@ function QuickSalePOSContent() {
       quantity: 1,
       price: pkg.price,
       discountPercent: 0,
+      discountAmount: 0,
       total: pkg.price,
     };
 
@@ -566,23 +570,45 @@ function QuickSalePOSContent() {
 
   const updateItemField = (index: number, field: keyof IQuickSaleItem, value: any) => {
     const updated = [...items];
-    (updated[index] as any)[field] = value;
+    const current = { ...updated[index], [field]: value };
 
-    // Recalculate row total (CR-08: allow 0%–100% inclusive, validate & prevent negative totals)
-    const rawQty = Number(updated[index].quantity);
-    const qty = isNaN(rawQty) || rawQty < 0 ? 0 : rawQty;
-    const price = Math.max(0, Number(updated[index].price) || 0);
-    const rawDiscNum =
-      updated[index].discountPercent !== undefined && String(updated[index].discountPercent) !== ''
-        ? Number(updated[index].discountPercent)
-        : 0;
-    const clampedDiscPct = isNaN(rawDiscNum) ? 0 : Math.min(100, Math.max(0, rawDiscNum));
+    if (field === 'discountPercent') {
+      current.discountInputMode = 'percent';
+    } else if (field === 'discountAmount') {
+      current.discountInputMode = 'amount';
+    }
 
-    updated[index].quantity = qty;
-    updated[index].price = price;
-    const lineTotal = Math.max(0, Math.round(qty * price * (1 - clampedDiscPct / 100)));
-    updated[index].total = lineTotal;
+    if (current.type === 'package_use' || current.isFromPackage) {
+      current.quantity = Math.max(0, Number(current.quantity) || 0);
+      current.price = Math.max(0, Number(current.price) || 0);
+      current.discountPercent = 0;
+      current.discountAmount = 0;
+      current.total = 0;
+      updated[index] = current;
+      setItems(updated);
+      return;
+    }
 
+    const calc = calculateLineItem(current, maxAllowedDiscountPct);
+    current.quantity = calc.quantity;
+    current.price = calc.price;
+
+    if (field === 'discountAmount') {
+      // Preserve raw typed invalid values (negative or > gross) so inline field error stays visible
+      current.discountAmount = value === '' ? 0 : value;
+      current.discountPercent = calc.discountPercent;
+      current.total = calc.error ? round2(Math.max(0, calc.gross - Math.max(0, Number(value) || 0))) : calc.total;
+    } else if (field === 'discountPercent') {
+      current.discountPercent = value === '' ? 0 : value;
+      current.discountAmount = calc.discountAmount;
+      current.total = calc.total;
+    } else {
+      current.discountPercent = calc.discountPercent;
+      current.discountAmount = calc.discountAmount;
+      current.total = calc.total;
+    }
+
+    updated[index] = current;
     setItems(updated);
   };
 
@@ -597,12 +623,11 @@ function QuickSalePOSContent() {
     ? Math.min(100, Math.max(0, Number(settings?.maxStaffDiscountPercent ?? 100)))
     : 100;
 
-  const subtotal = Math.max(0, items.reduce((sum, it) => sum + (it.total || 0), 0));
+  const subtotal = round2(Math.max(0, items.reduce((sum, it) => sum + (it.total || 0), 0)));
+  const rowDiscountTotal = round2(items.reduce((sum, it) => sum + (Math.max(0, Number(it.discountAmount) || 0)), 0));
 
-  const invalidRowDiscount = items.some((it) => {
-    const d = Number(it.discountPercent);
-    return isNaN(d) || d < 0 || d > maxAllowedDiscountPct;
-  });
+  const rowErrors = items.map((it) => calculateLineItem(it, maxAllowedDiscountPct).error);
+  const invalidRowDiscount = rowErrors.some((err) => Boolean(err));
 
   // Bill discount (CR-08: 0% to maxAllowedDiscountPct inclusive, prevent negative totals)
   let billDiscountAmount = 0;
@@ -735,8 +760,10 @@ function QuickSalePOSContent() {
     const nonZeroModes = Object.entries(finalPayments).filter(([_, amt]) => Number(amt) > 0);
 
     if (invalidRowDiscount || invalidBillDiscount) {
+      const firstRowErr = rowErrors.find(Boolean);
       alert(
-        `Invalid discount. Discount percentage must be between 0% and ${maxAllowedDiscountPct}%, and discount values cannot be negative.`
+        firstRowErr ||
+          `Invalid discount. Discount percentage must be between 0% and ${maxAllowedDiscountPct}%, and discount values cannot be negative.`
       );
       return;
     }
@@ -786,6 +813,7 @@ function QuickSalePOSContent() {
       date: billDate,
       items,
       subtotal,
+      rowDiscountTotal,
       billDiscountType: discountType,
       billDiscountValue: discountValue,
       discount: billDiscountAmount,
@@ -1319,6 +1347,7 @@ function QuickSalePOSContent() {
                       <th className="px-3.5 py-2.5 text-center w-16">Qty</th>
                       <th className="px-3.5 py-2.5 text-right w-24">Price (₹)</th>
                       <th className="px-3.5 py-2.5 text-center w-20">Disc %</th>
+                      <th className="px-3.5 py-2.5 text-center w-24">Disc (₹)</th>
                       <th className="px-3.5 py-2.5 text-right w-24">Total (₹)</th>
                       <th className="px-2 py-2.5 text-center w-10">Del</th>
                     </tr>
@@ -1372,24 +1401,62 @@ function QuickSalePOSContent() {
                           />
                         </td>
                         <td className="px-3.5 py-2.5 text-center">
-                          <input
-                            type="number"
-                            min={0}
-                            max={maxAllowedDiscountPct}
-                            step="any"
-                            value={it.discountPercent ?? 0}
-                            onChange={(e) => {
-                              const raw = e.target.value === '' ? 0 : parseFloat(e.target.value);
-                              updateItemField(idx, 'discountPercent', isNaN(raw) ? 0 : raw);
-                            }}
-                            className={`w-16 text-center bg-slate-50 border rounded-lg py-1 text-sm font-semibold ${(Number(it.discountPercent) || 0) < 0 ||
-                                (Number(it.discountPercent) || 0) > maxAllowedDiscountPct
-                                ? 'border-rose-500 bg-rose-50 text-rose-700'
-                                : 'border-slate-200'
+                          {it.type === 'package_use' || it.isFromPackage ? (
+                            <span className="text-xs text-slate-400">0</span>
+                          ) : (
+                            <input
+                              type="number"
+                              min={0}
+                              max={maxAllowedDiscountPct}
+                              step="any"
+                              aria-label={`Disc % for ${it.name}`}
+                              value={it.discountPercent ?? 0}
+                              onChange={(e) => {
+                                const raw = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                updateItemField(idx, 'discountPercent', raw === '' || isNaN(raw as number) ? '' : raw);
+                              }}
+                              onFocus={(e) => e.target.select()}
+                              className={`w-16 text-center bg-slate-50 border rounded-lg py-1 text-sm font-semibold ${
+                                rowErrors[idx]
+                                  ? 'border-rose-500 bg-rose-50 text-rose-700'
+                                  : 'border-slate-200'
                               }`}
-                          />
+                            />
+                          )}
                         </td>
-                        <td className="px-3.5 py-2.5 text-right font-black text-slate-900 text-sm">₹{it.total}</td>
+                        <td className="px-3.5 py-2.5 text-center align-top">
+                          {it.type === 'package_use' || it.isFromPackage ? (
+                            <span className="text-xs text-slate-400">—</span>
+                          ) : (
+                            <div className="flex flex-col items-center">
+                              <input
+                                type="number"
+                                step="any"
+                                aria-label={`Disc (₹) for ${it.name}`}
+                                placeholder="0"
+                                value={it.discountAmount ?? 0}
+                                onChange={(e) => {
+                                  const raw = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                  updateItemField(idx, 'discountAmount', raw === '' || isNaN(raw as number) ? '' : raw);
+                                }}
+                                onFocus={(e) => e.target.select()}
+                                className={`w-20 text-center bg-slate-50 border rounded-lg py-1 text-sm font-semibold ${
+                                  rowErrors[idx]
+                                    ? 'border-rose-500 bg-rose-50 text-rose-700'
+                                    : 'border-slate-200'
+                                }`}
+                              />
+                              {rowErrors[idx] && (
+                                <span className="text-[10px] font-bold text-rose-600 mt-0.5 whitespace-nowrap">
+                                  {rowErrors[idx]}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-black text-slate-900 text-sm">
+                          ₹{Number(it.total || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                        </td>
                         <td className="px-2 py-2.5 text-center">
                           <button
                             type="button"

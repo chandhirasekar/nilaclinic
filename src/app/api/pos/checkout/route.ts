@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import clinicService from '@/lib/clinicService';
+import { calculateLineItem, round2 } from '@/lib/billingCalculations';
 
 export async function POST(req: Request) {
   try {
@@ -54,35 +55,39 @@ export async function POST(req: Request) {
         ? Math.min(100, Math.max(0, Number(settings.maxStaffDiscountPercent ?? 100)))
         : 100;
 
-    // CR-08: Allow percentage discounts from 0% to maxAllowedPct inclusive, reject invalid values, and prevent negative totals
+    // CR-08 + Change 7: Compute line discount amount/percent, reject negative or > Qty*Price, prevent negative totals
     const sanitizedItems: any[] = [];
     for (const item of items || []) {
-      const qty = Math.max(0, Number(item.quantity) || 0);
-      const price = Math.max(0, Number(item.price) || 0);
-      const rawItemDisc =
-        item.discountPercent !== undefined && item.discountPercent !== '' ? Number(item.discountPercent) : 0;
-      if (isNaN(rawItemDisc) || rawItemDisc < 0 || rawItemDisc > maxAllowedPct) {
+      const calc = calculateLineItem(item, maxAllowedPct);
+      if (calc.error) {
         return NextResponse.json(
           {
             success: false,
-            message: `Invalid item discount (${item.discountPercent}%) for "${item.name}". Allowed discount range is 0% to ${maxAllowedPct}%.`,
+            message: `${calc.error} (Item: "${item.name}")`,
           },
           { status: 400 }
         );
       }
-      const lineTotal = Math.max(0, Math.round(qty * price * (1 - rawItemDisc / 100)));
+      const { discountInputMode: _mode, ...restItem } = item;
       sanitizedItems.push({
-        ...item,
-        quantity: qty,
-        price,
-        discountPercent: rawItemDisc,
-        total: lineTotal,
+        ...restItem,
+        quantity: calc.quantity,
+        price: calc.price,
+        discountPercent: calc.discountPercent,
+        discountAmount: calc.discountAmount,
+        total: calc.total,
       });
     }
 
-    const computedSubtotal = Math.max(
-      0,
-      sanitizedItems.reduce((sum: number, it: any) => sum + (Number(it.total) || 0), 0)
+    const computedRowDiscountTotal = round2(
+      sanitizedItems.reduce((sum: number, it: any) => sum + (Number(it.discountAmount) || 0), 0)
+    );
+
+    const computedSubtotal = round2(
+      Math.max(
+        0,
+        sanitizedItems.reduce((sum: number, it: any) => sum + (Number(it.total) || 0), 0)
+      )
     );
 
     const rawBillDiscVal = billDiscountValue !== undefined && billDiscountValue !== '' ? Number(billDiscountValue) : 0;
@@ -204,7 +209,7 @@ export async function POST(req: Request) {
           date: date || todayStr,
           items: sanitizedItems.length > 0 ? sanitizedItems : existing.items,
           subtotal: computedSubtotal,
-          rowDiscountTotal: rowDiscountTotal || 0,
+          rowDiscountTotal: computedRowDiscountTotal,
           billDiscountType,
           billDiscountValue: rawBillDiscVal,
           discount: computedBillDiscount,
@@ -252,7 +257,7 @@ export async function POST(req: Request) {
         date: date || todayStr,
         items: sanitizedItems,
         subtotal: computedSubtotal,
-        rowDiscountTotal: rowDiscountTotal || 0,
+        rowDiscountTotal: computedRowDiscountTotal,
         billDiscountType,
         billDiscountValue: rawBillDiscVal,
         discount: computedBillDiscount,
