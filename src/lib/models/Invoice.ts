@@ -25,6 +25,16 @@ const PaymentSplitSchema: Schema = new Schema({
   type: { type: String, enum: ['cash', 'non-cash'], default: 'non-cash' },
 }, { _id: false });
 
+const InvoiceEditAuditSchema: Schema = new Schema({
+  editedAt: { type: String, required: true },
+  editedBy: { type: String, required: true },
+  reason: { type: String, default: '' },
+  previousGrandTotal: { type: Number },
+  newGrandTotal: { type: Number },
+  previousPaidAmount: { type: Number },
+  newPaidAmount: { type: Number },
+}, { _id: false });
+
 const InvoiceSchema: Schema = new Schema({
   invoiceNo: { type: String, required: true, unique: true, index: true }, // e.g. NILA-TH-1001
   storeId: { type: String, required: true, index: true },
@@ -51,6 +61,10 @@ const InvoiceSchema: Schema = new Schema({
   remarks: { type: String, default: '' },
   status: { type: String, enum: ['Paid', 'Unpaid', 'Cancelled'], default: 'Paid', index: true },
   cancellationReason: { type: String },
+  isDeleted: { type: Boolean, default: false, index: true },
+  deletedAt: { type: String },
+  deletedBy: { type: String },
+  editHistory: { type: [InvoiceEditAuditSchema], default: [] },
   staffId: { type: String },
   staffName: { type: String, default: 'Staff' },
   visitId: { type: String, index: true },

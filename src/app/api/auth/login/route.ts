@@ -3,6 +3,7 @@ import clinicService from '@/lib/clinicService';
 import { connectToDatabase } from '@/lib/db';
 import User from '@/lib/models/User';
 import Staff from '@/lib/models/Staff';
+import { SESSION_COOKIE_NAME, signSessionToken } from '@/lib/sessionAuth';
 
 export async function POST(req: Request) {
   try {
@@ -165,10 +166,28 @@ export async function POST(req: Request) {
           branch: user.branch || 'Theni Main Branch',
         };
 
-        return NextResponse.json({
+        const res = NextResponse.json({
           success: true,
           user: safeUser,
         });
+
+        const token = signSessionToken({
+          userId: String(safeUser._id || safeUser.email),
+          email: String(safeUser.email || ''),
+          name: String(safeUser.name || ''),
+          role: safeUser.role as 'admin' | 'staff' | 'doctor',
+          assignedStoreIds: Array.isArray(safeUser.assignedStoreIds) ? safeUser.assignedStoreIds : ['NILA-TH'],
+        });
+
+        res.cookies.set(SESSION_COOKIE_NAME, token, {
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 60 * 60 * 24 * 7,
+          secure: process.env.NODE_ENV === 'production',
+        });
+
+        return res;
       }
     }
 

@@ -114,6 +114,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
 
   const logout = () => {
     setIsLoggingOut(true);
+    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     try {
       localStorage.removeItem('nilaclinic_user');
       localStorage.removeItem('miosalon_user');

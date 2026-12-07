@@ -181,6 +181,16 @@ export interface IPaymentSplit {
   type?: 'cash' | 'non-cash';
 }
 
+export interface IInvoiceEditAudit {
+  editedAt: string;
+  editedBy: string;
+  reason?: string;
+  previousGrandTotal?: number;
+  newGrandTotal?: number;
+  previousPaidAmount?: number;
+  newPaidAmount?: number;
+}
+
 export interface IInvoice {
   _id?: any;
   invoiceNo: string;
@@ -208,6 +218,10 @@ export interface IInvoice {
   remarks?: string;
   status: 'Paid' | 'Unpaid' | 'Cancelled';
   cancellationReason?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  editHistory?: IInvoiceEditAudit[];
   staffId?: string;
   staffName?: string;
   visitId?: string;

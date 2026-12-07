@@ -22,6 +22,7 @@ import {
   ClipboardList,
   Store as StoreIcon,
   Briefcase,
+  Activity,
 } from 'lucide-react';
 import { ClinicProvider, useClinic } from '@/context/ClinicContext';
 
@@ -100,6 +101,11 @@ function AdminLayoutContent({ children }: { children: React.ReactNode }) {
     // POS / Billing: Admin & Staff (BR-03: Doctor CANNOT see billing)
     ...(userRole === 'admin' || userRole === 'staff'
       ? [{ name: 'POS & Billing', href: '/admin/pos', icon: CreditCard }]
+      : []),
+
+    // Sales Activity: Admin & Staff (Change 1: placed directly below POS & Billing)
+    ...(userRole === 'admin' || userRole === 'staff'
+      ? [{ name: 'Sales Activity', href: '/admin/sales-activity', icon: Activity }]
       : []),
 
     // Packages & Sittings: Admin & Staff (FR-29 to FR-39)

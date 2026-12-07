@@ -30,6 +30,7 @@ import {
 } from '@/types';
 
 import { getStoreAliases, canonicalStoreCode } from '@/lib/storeHelpers';
+import { calculateLineItem, round2 } from '@/lib/billingCalculations';
 import { deleteFromR2, deleteMultipleFromR2 } from '@/lib/r2';
 export { getStoreAliases, canonicalStoreCode };
 
@@ -4286,6 +4287,329 @@ class ClinicService {
     if (idx !== -1) {
       this.invoices[idx].status = 'Cancelled';
       this.invoices[idx].cancellationReason = reason;
+      return this.invoices[idx];
+    }
+    return null;
+  }
+
+  // ================= SALES ACTIVITY (Change 1) =================
+  async getSalesActivity(options: {
+    storeCode?: string;
+    fromDate?: string;
+    toDate?: string;
+  }): Promise<IInvoice[]> {
+    const today = getLocalDateString();
+    const fromDate = (options.fromDate || today).trim();
+    const toDate = (options.toDate || fromDate).trim();
+    const storeCode = options.storeCode;
+
+    const resolveYMD = (inv: any): string => {
+      if (inv.date && /^\d{4}-\d{2}-\d{2}$/.test(String(inv.date).trim())) {
+        return String(inv.date).trim();
+      }
+      if (!inv.createdAt) return '';
+      const d = new Date(inv.createdAt);
+      return Number.isNaN(d.getTime()) ? '' : getLocalDateString(d);
+    };
+
+    let all: IInvoice[] = [];
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const query: any = {
+          isDeleted: { $ne: true },
+          status: { $ne: 'Cancelled' },
+        };
+        if (storeCode && storeCode !== 'ALL') {
+          query.storeId = { $in: getStoreAliases(storeCode) };
+        }
+        const docs = await (Invoice as any)
+          .find(query)
+          .sort({ createdAt: -1 })
+          .limit(5000)
+          .lean();
+        all = (docs || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
+      } else {
+        throw new Error('offline');
+      }
+    } catch {
+      all = this.invoices.filter((inv) => {
+        if (inv.isDeleted || inv.status === 'Cancelled') return false;
+        if (storeCode && storeCode !== 'ALL') {
+          const aliases = getStoreAliases(storeCode).map((a) => a.toUpperCase());
+          return aliases.includes((inv.storeId || '').toUpperCase());
+        }
+        return true;
+      });
+    }
+
+    return all.filter((inv) => {
+      const ymd = resolveYMD(inv);
+      if (!ymd) return false;
+      return ymd >= fromDate && ymd <= toDate;
+    });
+  }
+
+  async editSale(
+    invoiceIdOrNo: string,
+    payload: {
+      items?: any[];
+      billDiscountType?: 'value' | 'percent';
+      billDiscountValue?: number;
+      tax?: number;
+      paidAmount?: number;
+      paymentMethod?: string;
+      payments?: Array<{ mode: string; amount: number; type?: 'cash' | 'non-cash' }>;
+      remarks?: string;
+      reason?: string;
+    },
+    editedBy: string
+  ): Promise<IInvoice | null> {
+    const existing = await this.getInvoiceById(invoiceIdOrNo);
+    if (!existing || existing.isDeleted || existing.status === 'Cancelled') {
+      return null;
+    }
+
+    const rawItems = Array.isArray(payload.items) && payload.items.length > 0 ? payload.items : existing.items || [];
+    const sanitizedItems: any[] = [];
+    for (const item of rawItems) {
+      const calc = calculateLineItem(item, 100);
+      if (calc.error) {
+        throw new Error(`${calc.error} (Item: "${item.name}")`);
+      }
+      const { discountInputMode: _mode, ...restItem } = item;
+      sanitizedItems.push({
+        ...restItem,
+        quantity: calc.quantity,
+        price: calc.price,
+        discountPercent: calc.discountPercent,
+        discountAmount: calc.discountAmount,
+        total: calc.total,
+      });
+    }
+
+    const computedRowDiscountTotal = round2(
+      sanitizedItems.reduce((sum, it) => sum + (Number(it.discountAmount) || 0), 0)
+    );
+    const computedSubtotal = round2(
+      Math.max(0, sanitizedItems.reduce((sum, it) => sum + (Number(it.total) || 0), 0))
+    );
+
+    const bDiscType = payload.billDiscountType ?? existing.billDiscountType;
+    const bDiscVal =
+      payload.billDiscountValue !== undefined ? Number(payload.billDiscountValue) || 0 : Number(existing.billDiscountValue) || 0;
+    if (bDiscVal < 0) {
+      throw new Error('Bill discount cannot be negative.');
+    }
+
+    let computedDiscount = 0;
+    if (bDiscType === 'percent') {
+      if (bDiscVal > 100) throw new Error('Bill discount percentage cannot exceed 100%.');
+      computedDiscount = round2((computedSubtotal * bDiscVal) / 100);
+    } else if (bDiscType === 'value') {
+      computedDiscount = round2(Math.min(computedSubtotal, bDiscVal));
+    } else {
+      computedDiscount = round2(Math.min(computedSubtotal, Math.max(0, Number(existing.discount) || 0)));
+    }
+
+    const taxableBase = round2(Math.max(0, computedSubtotal - computedDiscount));
+    let computedTax = Number(existing.tax) || 0;
+    if (payload.tax !== undefined) {
+      computedTax = round2(Math.max(0, Number(payload.tax) || 0));
+    } else if ((existing.tax || 0) > 0 && (existing.subtotal || 0) > 0) {
+      const prevTaxable = Math.max(1, (existing.subtotal || 0) - (existing.discount || 0));
+      const effectiveRate = (existing.tax || 0) / prevTaxable;
+      computedTax = round2(taxableBase * effectiveRate);
+    }
+
+    const computedGrandTotal = round2(Math.max(0, taxableBase + computedTax));
+    const safeTip = Math.max(0, Number(existing.tipAmount) || 0);
+    const computedPayable = round2(Math.max(0, computedGrandTotal + safeTip));
+
+    const nextPayments = Array.isArray(payload.payments) ? payload.payments : existing.payments || [];
+    const nextPaidAmount =
+      payload.paidAmount !== undefined
+        ? round2(Math.max(0, Number(payload.paidAmount) || 0))
+        : existing.paidAmount !== undefined
+          ? round2(Math.min(computedPayable, Math.max(0, Number(existing.paidAmount) || 0)))
+          : computedPayable;
+
+    const auditEntry = {
+      editedAt: new Date().toISOString(),
+      editedBy,
+      reason: payload.reason || 'Edited via Sales Activity',
+      previousGrandTotal: existing.grandTotal || 0,
+      newGrandTotal: computedGrandTotal,
+      previousPaidAmount: existing.paidAmount || 0,
+      newPaidAmount: nextPaidAmount,
+    };
+
+    const nextStatus = nextPaidAmount <= 0 && computedPayable > 0 ? 'Unpaid' : 'Paid';
+    const updates: any = {
+      items: sanitizedItems,
+      subtotal: computedSubtotal,
+      rowDiscountTotal: computedRowDiscountTotal,
+      billDiscountType: bDiscType,
+      billDiscountValue: bDiscVal,
+      discount: computedDiscount,
+      tax: computedTax,
+      grandTotal: computedGrandTotal,
+      payableAmount: computedPayable,
+      paidAmount: nextPaidAmount,
+      payments: nextPayments,
+      paymentMethod: payload.paymentMethod || nextPayments?.[0]?.mode || existing.paymentMethod || 'Cash',
+      remarks: payload.remarks !== undefined ? payload.remarks : existing.remarks,
+      status: nextStatus,
+      editHistory: [...(existing.editHistory || []), auditEntry],
+    };
+
+    const deltaGrandTotal = round2(computedGrandTotal - (existing.grandTotal || 0));
+
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const isValidOid = mongoose.isValidObjectId(invoiceIdOrNo);
+        const query = isValidOid
+          ? { $or: [{ _id: invoiceIdOrNo }, { invoiceNo: invoiceIdOrNo }] }
+          : { invoiceNo: invoiceIdOrNo };
+
+        const doc = await (Invoice as any).findOneAndUpdate(query, { $set: updates }, { new: true }).lean();
+        if (doc) {
+          if (existing.customerId && deltaGrandTotal !== 0) {
+            await (Customer as any).findOneAndUpdate(
+              { $or: [{ customerId: existing.customerId }, { _id: existing.customerId }] },
+              { $inc: { totalSpent: deltaGrandTotal } }
+            ).catch(() => {});
+          }
+          const saved = { ...doc, _id: doc._id?.toString() };
+          const idx = this.invoices.findIndex((i) => i._id === saved._id || i.invoiceNo === saved.invoiceNo);
+          if (idx !== -1) this.invoices[idx] = saved;
+          return saved as IInvoice;
+        }
+      }
+    } catch (e) {
+      console.error('editSale DB error:', e);
+      throw e;
+    }
+
+    const idx = this.invoices.findIndex((i) => i._id === invoiceIdOrNo || i.invoiceNo === invoiceIdOrNo);
+    if (idx !== -1) {
+      this.invoices[idx] = { ...this.invoices[idx], ...updates };
+      return this.invoices[idx];
+    }
+    return null;
+  }
+
+  async softDeleteSale(
+    invoiceIdOrNo: string,
+    deletedBy: string,
+    reason: string = 'Deleted from Sales Activity'
+  ): Promise<IInvoice | null> {
+    const existing = await this.getInvoiceById(invoiceIdOrNo);
+    if (!existing || existing.isDeleted || existing.status === 'Cancelled') {
+      return null;
+    }
+
+    const deletedAt = new Date().toISOString();
+    const updates = {
+      status: 'Cancelled' as const,
+      isDeleted: true,
+      deletedAt,
+      deletedBy,
+      cancellationReason: reason,
+    };
+
+    // Reverse package sittings redeemed on this invoice & mark packages sold by this invoice expired/reversed
+    for (const item of existing.items || []) {
+      if (item.isFromPackage && item.packageId) {
+        try {
+          const db = await connectToDatabase();
+          if (db) {
+            const pkgDoc: any = await (CustomerPackage as any).findById(item.packageId);
+            if (pkgDoc) {
+              pkgDoc.usedSittings = Math.max(0, (pkgDoc.usedSittings || 0) - 1);
+              pkgDoc.remainingSittings = Math.min(pkgDoc.totalSittings || 0, pkgDoc.totalSittings - pkgDoc.usedSittings);
+              if (pkgDoc.remainingSittings > 0 && pkgDoc.status === 'Completed') {
+                pkgDoc.status = 'Active';
+              }
+              const targetSvc = (item.packageServiceName || item.name || '')
+                .replace(/\s*\(From Package:.*$/i, '')
+                .trim()
+                .toLowerCase();
+              const svcRow = (pkgDoc.servicesRemaining || []).find(
+                (s: any) => s.serviceName?.trim().toLowerCase() === targetSvc
+              );
+              if (svcRow && svcRow.usedCount > 0) {
+                svcRow.usedCount -= 1;
+                svcRow.remainingCount = Math.min(svcRow.totalCount, svcRow.remainingCount + 1);
+              }
+              pkgDoc.adjustmentHistory = pkgDoc.adjustmentHistory || [];
+              pkgDoc.adjustmentHistory.push({
+                action: 'Restored 1 sitting (Sale Deleted)',
+                reason: `${existing.invoiceNo}: ${reason}`,
+                date: deletedAt,
+                byUser: deletedBy,
+              });
+              await pkgDoc.save();
+            }
+          }
+        } catch (pkgErr) {
+          console.error('Error restoring package sitting on softDeleteSale:', pkgErr);
+        }
+      }
+    }
+
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        // Mark any customer package sold directly by this invoice as Expired with audit trail
+        await (CustomerPackage as any).updateMany(
+          { purchaseInvoiceNo: existing.invoiceNo },
+          {
+            $set: { status: 'Expired' },
+            $push: {
+              adjustmentHistory: {
+                action: 'Reversed (Sale Deleted)',
+                reason: `${existing.invoiceNo}: ${reason}`,
+                date: deletedAt,
+                byUser: deletedBy,
+              },
+            },
+          }
+        ).catch(() => {});
+
+        const isValidOid = mongoose.isValidObjectId(invoiceIdOrNo);
+        const query = isValidOid
+          ? { $or: [{ _id: invoiceIdOrNo }, { invoiceNo: invoiceIdOrNo }] }
+          : { invoiceNo: invoiceIdOrNo };
+
+        const doc = await (Invoice as any).findOneAndUpdate(query, { $set: updates }, { new: true }).lean();
+        if (doc) {
+          // Reverse customer visits & totalSpent safely (never delete customer)
+          if (existing.customerId && existing.status === 'Paid') {
+            const custDoc: any = await (Customer as any).findOne({
+              $or: [{ customerId: existing.customerId }, { _id: existing.customerId }],
+            });
+            if (custDoc) {
+              custDoc.visits = Math.max(0, (custDoc.visits || 0) - 1);
+              custDoc.totalSpent = round2(Math.max(0, (custDoc.totalSpent || 0) - (existing.grandTotal || 0)));
+              await custDoc.save();
+            }
+          }
+          const saved = { ...doc, _id: doc._id?.toString() };
+          const idx = this.invoices.findIndex((i) => i._id === saved._id || i.invoiceNo === saved.invoiceNo);
+          if (idx !== -1) this.invoices[idx] = { ...this.invoices[idx], ...updates };
+          return saved as IInvoice;
+        }
+      }
+    } catch (e) {
+      console.error('softDeleteSale DB error:', e);
+      throw e;
+    }
+
+    const idx = this.invoices.findIndex((i) => i._id === invoiceIdOrNo || i.invoiceNo === invoiceIdOrNo);
+    if (idx !== -1) {
+      this.invoices[idx] = { ...this.invoices[idx], ...updates };
       return this.invoices[idx];
     }
     return null;
