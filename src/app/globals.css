@@ -76,31 +76,55 @@ body {
 /* Print styles: thermal receipt (POS) & full-page reports */
 @media print {
   @page {
-    margin: 12mm;
+    margin: 10mm;
   }
 
+  html,
   body {
     background: #ffffff !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
-  body:has(#printable-receipt) * {
-    visibility: hidden;
+  /* Collapse everything outside #printable-receipt so background tables don't create extra blank pages */
+  body:has(#printable-receipt) *:not(:has(#printable-receipt)):not(#printable-receipt):not(#printable-receipt *) {
+    display: none !important;
   }
-  body:has(#printable-receipt) #printable-receipt,
-  body:has(#printable-receipt) #printable-receipt * {
-    visibility: visible;
+
+  /* Reset modal wrappers & layout ancestors so receipt starts at the very top of page 1 */
+  body:has(#printable-receipt) *:has(#printable-receipt) {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    transform: none !important;
   }
+
   body:has(#printable-receipt) #printable-receipt {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    padding: 0;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
   body:has(#printable-receipt[data-print-format="80mm"]) #printable-receipt[data-print-format="80mm"] {
-    width: 80mm;
-    padding: 10px;
+    width: 80mm !important;
+    margin: 0 !important;
+    padding: 4mm !important;
   }
 
   #printable-report {

@@ -201,7 +201,7 @@ export default function ReceiptPrintView({
       className="bg-white text-slate-900 font-sans text-[11px] leading-snug w-full max-w-[780px] mx-auto p-2 sm:p-4 print:p-0 print:max-w-none"
     >
       {/* Top Row: Nila Clinic Logo + RECEIPTS title */}
-      <div className="flex items-start justify-between mb-6">
+      <div className="flex items-start justify-between mb-5">
         <div className="shrink-0">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -307,7 +307,7 @@ export default function ReceiptPrintView({
       </table>
 
       {/* Summary Block (Right-Aligned) */}
-      <div className="flex justify-end mb-6">
+      <div className="flex justify-end mb-5">
         <div className="w-72 text-[11px] space-y-1">
           <div className="flex justify-between">
             <span>Total</span>
@@ -381,7 +381,7 @@ export default function ReceiptPrintView({
       </div>
 
       {/* PAYMENT BY MODE Table */}
-      <div className="mb-14">
+      <div className="mb-10">
         <div className="text-[11px] font-bold uppercase text-slate-900 mb-2">PAYMENT BY MODE</div>
         <table className="w-full border-collapse border border-slate-700 text-[11px]">
           <thead>
@@ -414,7 +414,7 @@ export default function ReceiptPrintView({
       </div>
 
       {/* Signature Row */}
-      <div className="flex justify-between items-center text-[11px] font-bold uppercase text-slate-950 pt-6 mb-12">
+      <div className="flex justify-between items-center text-[11px] font-bold uppercase text-slate-950 pt-4 mb-8">
         <div>CUSTOMER&apos;S SIGNATURE</div>
         <div>AUTHORISED SIGNATORY</div>
       </div>
