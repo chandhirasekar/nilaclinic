@@ -11,11 +11,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Building2,
+  Printer,
 } from 'lucide-react';
 import { useClinic } from '@/context/ClinicContext';
-import { IInvoice, IQuickSaleItem, IBalancePayment } from '@/types';
+import { IInvoice, IQuickSaleItem, IBalancePayment, IClinicSettings } from '@/types';
 import { calculateLineItem, round2 } from '@/lib/billingCalculations';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
+import ReceiptPrintView from '@/components/admin/ReceiptPrintView';
 
 function getTodayYMD(): string {
   const d = new Date();
@@ -75,6 +77,20 @@ export default function SalesActivityPage() {
   const [deleteReason, setDeleteReason] = useState<string>('');
   const [isDeleting, setIsDeleting] = useState(false);
 
+  // Reprint Receipt state (Change 4)
+  const [printingSale, setPrintingSale] = useState<IInvoice | null>(null);
+  const [printFormat, setPrintFormat] = useState<'a4' | '80mm'>('a4');
+  const [clinicSettings, setClinicSettings] = useState<IClinicSettings | null>(null);
+
+  useEffect(() => {
+    fetch('/api/masters/settings')
+      .then((res) => res.json())
+      .then((json) => {
+        if (json.success && json.data) setClinicSettings(json.data);
+      })
+      .catch(() => {});
+  }, []);
+
   const loadSales = useCallback(async () => {
     if (!fromDate || !toDate) return;
     if (fromDate > toDate) {
@@ -125,7 +141,10 @@ export default function SalesActivityPage() {
   }, [selectedStore, fromDate, toDate]);
 
   useEffect(() => {
-    loadSales();
+    const timer = setTimeout(() => {
+      void loadSales();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadSales]);
 
   const branchLabel = (storeCode: string) => {
@@ -419,19 +438,19 @@ export default function SalesActivityPage() {
                 <th className="px-3 py-3 text-right">Balance</th>
                 <th className="px-3 py-3">Payment Mode</th>
                 <th className="px-3 py-3">Branch</th>
-                {isAdmin && <th className="px-3 py-3 text-center">Actions</th>}
+                <th className="px-3 py-3 text-center">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={isAdmin ? 10 : 9} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-400">
                     Loading sales activity...
                   </td>
                 </tr>
               ) : sales.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 10 : 9} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-400">
                     No sales found for {fromDate === toDate ? fromDate : `${fromDate} to ${toDate}`}.
                   </td>
                 </tr>
@@ -516,30 +535,41 @@ export default function SalesActivityPage() {
                           <span>{branchLabel(sale.storeId)}</span>
                         </span>
                       </td>
-                      {isAdmin && (
-                        <td className="px-3 py-3 text-center whitespace-nowrap">
-                          <div className="inline-flex items-center space-x-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(sale)}
-                              className="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg font-bold inline-flex items-center space-x-1 cursor-pointer"
-                              title="Edit sale"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeletingSale(sale)}
-                              className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-bold inline-flex items-center space-x-1 cursor-pointer"
-                              title="Delete sale"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        </td>
-                      )}
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPrintingSale(sale)}
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-lg font-bold inline-flex items-center space-x-1 cursor-pointer"
+                            title="Print receipt"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Print</span>
+                          </button>
+                          {isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(sale)}
+                                className="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg font-bold inline-flex items-center space-x-1 cursor-pointer"
+                                title="Edit sale"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingSale(sale)}
+                                className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-bold inline-flex items-center space-x-1 cursor-pointer"
+                                title="Delete sale"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })
@@ -555,7 +585,7 @@ export default function SalesActivityPage() {
                   <td className="px-3 py-3 text-right font-black">{formatINR(totals.netTotal)}</td>
                   <td className="px-3 py-3 text-right text-emerald-300">{formatINR(totals.paidAmount)}</td>
                   <td className="px-3 py-3 text-right text-rose-300">{formatINR(totals.balanceAmount)}</td>
-                  <td colSpan={isAdmin ? 3 : 2} className="px-3 py-3" />
+                  <td colSpan={3} className="px-3 py-3" />
                 </tr>
               </tfoot>
             )}
@@ -849,6 +879,71 @@ export default function SalesActivityPage() {
               >
                 Confirm Delete
               </ButtonLoader>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Reprint Modal (Change 4) */}
+      {printingSale && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:p-0 print:bg-white">
+          <div
+            className={`bg-white w-full ${
+              printFormat === 'a4' ? 'max-w-4xl' : 'max-w-sm'
+            } rounded-2xl shadow-2xl p-6 relative my-auto max-h-[92vh] overflow-y-auto print:max-h-none print:overflow-visible print:shadow-none print:rounded-none print:p-0`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100 print:hidden">
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setPrintFormat('a4')}
+                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                    printFormat === 'a4' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  A4 Receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintFormat('80mm')}
+                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                    printFormat === '80mm' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  80mm Thermal (Legacy)
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintingSale(null)}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <ReceiptPrintView
+              invoice={printingSale}
+              store={stores.find((s) => s.code.toUpperCase() === (printingSale.storeId || '').toUpperCase()) || null}
+              settings={clinicSettings}
+              format={printFormat}
+            />
+
+            <div className="mt-6 flex items-center justify-between space-x-3 print:hidden">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl flex items-center justify-center space-x-2 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Receipt ({printFormat === 'a4' ? 'A4' : '80mm'})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintingSale(null)}
+                className="px-4 py-2.5 bg-slate-100 text-slate-700 font-semibold text-xs rounded-xl hover:bg-slate-200 cursor-pointer"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>

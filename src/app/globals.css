@@ -94,6 +94,11 @@ body {
     position: absolute;
     left: 0;
     top: 0;
+    width: 100%;
+    padding: 0;
+  }
+
+  body:has(#printable-receipt[data-print-format="80mm"]) #printable-receipt[data-print-format="80mm"] {
     width: 80mm;
     padding: 10px;
   }

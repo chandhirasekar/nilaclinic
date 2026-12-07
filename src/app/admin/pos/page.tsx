@@ -47,6 +47,7 @@ import { useMasterData } from '@/hooks/useMasterData';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
 import { PosGridSkeleton } from '@/components/ui/skeletons/PosGridSkeleton';
 import PackageSchedulerModal from '@/components/admin/PackageSchedulerModal';
+import ReceiptPrintView from '@/components/admin/ReceiptPrintView';
 import { calculateGstBreakdown, calculateLineItem, round2 } from '@/lib/billingCalculations';
 
 function QuickSalePOSContent() {
@@ -134,6 +135,7 @@ function QuickSalePOSContent() {
   // Print & Receipt Modal
   const [lastInvoice, setLastInvoice] = useState<IInvoice | null>(null);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [receiptPrintFormat, setReceiptPrintFormat] = useState<'a4' | '80mm'>('a4');
   const [isProcessing, setIsProcessing] = useState(false);
 
   // Bill List Drawer (FR-53)
@@ -2424,99 +2426,61 @@ function QuickSalePOSContent() {
         </div>
       )}
 
-      {/* Printable Receipt Modal (FR-51: 80mm or A4) */}
+      {/* Printable Receipt Modal (Change 4: New A4 format + switchable Legacy 80mm thermal) */}
       {showReceiptModal && lastInvoice && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl p-6 relative">
-            <button
-              onClick={() => setShowReceiptModal(false)}
-              className="absolute right-4 top-4 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div id="printable-receipt" className="text-center space-y-3 font-mono text-xs text-slate-800">
-              <div className="border-b border-dashed border-slate-300 pb-3">
-                <h2 className="text-base font-bold uppercase tracking-widest text-slate-900">
-                  {settings?.clinicName || 'NILA CLINIC'}
-                </h2>
-                <p className="text-[10px] text-slate-600 font-bold">{currentStoreObj?.name || 'Skin & Hair Care Center'}</p>
-                <p className="text-[10px] text-slate-500">{currentStoreObj?.address || 'Tamil Nadu'}</p>
-                <p className="text-[10px] text-slate-500">
-                  GSTIN: {currentStoreObj?.gstin || settings?.gstin || '33ABCDE1234F1Z5'} • Tel: {currentStoreObj?.phone || '+91 98450 11223'}
-                </p>
-                <div className="mt-2 text-[11px] font-bold text-emerald-700 bg-emerald-50 py-1 rounded">
-                  INVOICE: {lastInvoice.invoiceNo}
-                </div>
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:p-0 print:bg-white">
+          <div
+            className={`bg-white w-full ${
+              receiptPrintFormat === 'a4' ? 'max-w-4xl' : 'max-w-sm'
+            } rounded-2xl shadow-2xl p-6 relative my-auto max-h-[92vh] overflow-y-auto print:max-h-none print:overflow-visible print:shadow-none print:rounded-none print:p-0`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100 print:hidden">
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setReceiptPrintFormat('a4')}
+                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                    receiptPrintFormat === 'a4' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  A4 Receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReceiptPrintFormat('80mm')}
+                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                    receiptPrintFormat === '80mm' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  80mm Thermal (Legacy)
+                </button>
               </div>
-
-              <div className="text-left space-y-1 text-[11px]">
-                <p><strong>Patient:</strong> {lastInvoice.customerName}</p>
-                <p><strong>Mobile:</strong> {lastInvoice.customerMobile || lastInvoice.customerPhone || '-'}</p>
-                <p><strong>Date:</strong> {lastInvoice.date} {lastInvoice.createdAt ? `(${new Date(lastInvoice.createdAt).toLocaleTimeString()})` : ''}</p>
-                <p><strong>Billed By:</strong> {lastInvoice.staffName}</p>
-              </div>
-
-              <table className="w-full text-left text-[11px] border-t border-b border-dashed border-slate-300 py-2">
-                <thead>
-                  <tr className="font-bold border-b border-slate-200">
-                    <th className="py-1">Item</th>
-                    <th className="py-1 text-center">Qty</th>
-                    <th className="py-1 text-right">Price</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {(lastInvoice.items || []).map((it, idx) => (
-                    <tr key={idx}>
-                      <td className="py-1 pr-1">
-                        <div>{it.name}</div>
-                        {it.staffName && <span className="text-[9px] text-slate-400">By: {it.staffName}</span>}
-                      </td>
-                      <td className="py-1 text-center">{it.quantity}</td>
-                      <td className="py-1 text-right">₹{it.total}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-              <div className="text-right space-y-1 text-[11px]">
-                <p>Subtotal: ₹{lastInvoice.subtotal}</p>
-                {lastInvoice.discount > 0 && <p className="text-emerald-600">Discount: -₹{lastInvoice.discount}</p>}
-                {lastInvoice.tax > 0 && <p>GST (18%): ₹{lastInvoice.tax}</p>}
-                {lastInvoice.tipAmount ? <p className="text-indigo-600">Tip: +₹{lastInvoice.tipAmount}</p> : null}
-                <p className="text-sm font-bold text-slate-900 pt-1 border-t border-slate-300">
-                  Total Paid: ₹{lastInvoice.payableAmount || lastInvoice.grandTotal}
-                </p>
-
-                {/* Payments Split Breakdown */}
-                <div className="pt-1 text-[10px] text-slate-500">
-                  {lastInvoice.payments?.map((p, i) => (
-                    <p key={i}>
-                      {p.mode}: ₹{p.amount}
-                    </p>
-                  ))}
-                  {lastInvoice.changeAmount ? (
-                    <p className="font-bold text-slate-700">Cash Change: ₹{lastInvoice.changeAmount}</p>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="border-t border-dashed border-slate-300 pt-3 text-[10px] text-slate-500">
-                <p>{settings?.billFooter || 'Thank you for choosing Nila Clinic!'}</p>
-              </div>
+              <button
+                onClick={() => setShowReceiptModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <div className="mt-6 flex items-center justify-between space-x-3">
+            <ReceiptPrintView
+              invoice={lastInvoice}
+              store={stores.find((s) => s.code.toUpperCase() === (lastInvoice.storeId || '').toUpperCase()) || currentStoreObj}
+              settings={settings}
+              format={receiptPrintFormat}
+            />
+
+            <div className="mt-6 flex items-center justify-between space-x-3 print:hidden">
               <button
                 onClick={() => window.print()}
-                className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl flex items-center justify-center space-x-2"
+                className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl flex items-center justify-center space-x-2 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Bill ({settings?.printSize || '80mm'})</span>
+                <span>Print Bill ({receiptPrintFormat === 'a4' ? 'A4' : '80mm'})</span>
               </button>
               <button
                 onClick={() => setShowReceiptModal(false)}
-                className="px-4 py-2.5 bg-slate-100 text-slate-700 font-semibold text-xs rounded-xl hover:bg-slate-200"
+                className="px-4 py-2.5 bg-slate-100 text-slate-700 font-semibold text-xs rounded-xl hover:bg-slate-200 cursor-pointer"
               >
                 Close
               </button>
