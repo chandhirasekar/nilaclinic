@@ -102,6 +102,14 @@ export interface IPaymentMode {
   isActive: boolean;
 }
 
+export interface IGstConfig {
+  mode: 'CGST_SGST' | 'IGST';
+  defaultRate: number;
+  cgstRate: number;
+  sgstRate: number;
+  igstRate: number;
+}
+
 export interface IClinicSettings {
   _id?: any;
   clinicName: string;
@@ -113,6 +121,7 @@ export interface IClinicSettings {
   billFooter: string;
   printSize: '80mm' | 'A4';
   gstOnBills: boolean; // default false
+  gstConfig?: IGstConfig;
   maxStaffDiscountPercent: number; // default 100%
   staffCanEditPrice: boolean; // default false
   backDatedBillingRoles: string[]; // ['Admin']
@@ -169,6 +178,11 @@ export interface IQuickSaleItem {
   discountPercent?: number;
   discountAmount?: number;
   discountInputMode?: 'percent' | 'amount';
+  taxRate?: number;
+  taxAmount?: number;
+  taxableAmount?: number;
+  duration?: string;
+  validityExpiryDate?: string;
   total: number;
   packageId?: string;
   packageServiceName?: string;
@@ -207,6 +221,16 @@ export interface IInvoice {
   billDiscountValue?: number;
   discount: number;
   tax: number;
+  gstEnabled?: boolean;
+  gstMode?: 'CGST_SGST' | 'IGST';
+  gstRate?: number;
+  taxableAmount?: number;
+  cgstRate?: number;
+  cgstAmount?: number;
+  sgstRate?: number;
+  sgstAmount?: number;
+  igstRate?: number;
+  igstAmount?: number;
   grandTotal: number;
   tipAmount?: number;
   tipStaffName?: string;

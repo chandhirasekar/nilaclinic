@@ -211,3 +211,128 @@ export function calculateLineItem(
     error: null,
   };
 }
+
+export interface GstConfigInput {
+  mode?: 'CGST_SGST' | 'IGST';
+  defaultRate?: number;
+  cgstRate?: number;
+  sgstRate?: number;
+  igstRate?: number;
+}
+
+export interface GstCalculationResult<T> {
+  gstEnabled: boolean;
+  gstMode: 'CGST_SGST' | 'IGST';
+  gstRate: number;
+  taxableAmount: number;
+  cgstRate: number;
+  cgstAmount: number;
+  sgstRate: number;
+  sgstAmount: number;
+  igstRate: number;
+  igstAmount: number;
+  tax: number;
+  items: T[];
+}
+
+/**
+ * Computes exclusive GST breakdown from line totals (after line discount) minus bill discount.
+ * Matches the reference receipt calculation: Net Amount = Total - Total Discount, then CGST + SGST (or IGST).
+ * When gstOnBills is false, returns zero tax and preserves legacy behavior.
+ */
+export function calculateGstBreakdown<T extends { total: number }>(
+  items: T[],
+  billDiscountAmount: number,
+  gstOnBills: boolean,
+  gstConfig?: GstConfigInput
+): GstCalculationResult<T & { taxRate: number; taxableAmount: number; taxAmount: number }> {
+  const subtotal = round2(Math.max(0, items.reduce((s, it) => s + (Number(it.total) || 0), 0)));
+  const taxableAmount = round2(Math.max(0, subtotal - Math.max(0, Number(billDiscountAmount) || 0)));
+  const mode: 'CGST_SGST' | 'IGST' = gstConfig?.mode === 'IGST' ? 'IGST' : 'CGST_SGST';
+
+  if (!gstOnBills) {
+    return {
+      gstEnabled: false,
+      gstMode: mode,
+      gstRate: 0,
+      taxableAmount,
+      cgstRate: 0,
+      cgstAmount: 0,
+      sgstRate: 0,
+      sgstAmount: 0,
+      igstRate: 0,
+      igstAmount: 0,
+      tax: 0,
+      items: items.map((it) => ({
+        ...it,
+        taxRate: 0,
+        taxableAmount: round2(Number(it.total) || 0),
+        taxAmount: 0,
+      })),
+    };
+  }
+
+  let cgstRate = 0;
+  let sgstRate = 0;
+  let igstRate = 0;
+  let totalRate = 0;
+
+  if (mode === 'IGST') {
+    igstRate = round2(Math.max(0, Number(gstConfig?.igstRate ?? gstConfig?.defaultRate ?? 5)));
+    totalRate = igstRate;
+  } else {
+    const fallbackTotal = Number(gstConfig?.defaultRate ?? 5);
+    cgstRate = round2(Math.max(0, Number(gstConfig?.cgstRate ?? fallbackTotal / 2)));
+    sgstRate = round2(Math.max(0, Number(gstConfig?.sgstRate ?? fallbackTotal / 2)));
+    totalRate = round2(cgstRate + sgstRate);
+  }
+
+  const cgstAmount = mode === 'CGST_SGST' ? round2((taxableAmount * cgstRate) / 100) : 0;
+  const sgstAmount = mode === 'CGST_SGST' ? round2((taxableAmount * sgstRate) / 100) : 0;
+  const igstAmount = mode === 'IGST' ? round2((taxableAmount * igstRate) / 100) : 0;
+  const totalTax = mode === 'IGST' ? igstAmount : round2(cgstAmount + sgstAmount);
+
+  const ratio = subtotal > 0 ? taxableAmount / subtotal : 0;
+  const itemsWithTax = items.map((it) => {
+    const lineVal = Number(it.total) || 0;
+    if (lineVal <= 0 || totalRate <= 0) {
+      return { ...it, taxRate: 0, taxableAmount: 0, taxAmount: 0 };
+    }
+    const lineTaxable = round2(lineVal * ratio);
+    const lineTax = round2((lineTaxable * totalRate) / 100);
+    return {
+      ...it,
+      taxRate: totalRate,
+      taxableAmount: lineTaxable,
+      taxAmount: lineTax,
+    };
+  });
+
+  // Adjust rounding penny on the last taxable item so line tax amounts sum cleanly to totalTax
+  const taxableIndices = itemsWithTax
+    .map((it, i) => (it.taxAmount > 0 ? i : -1))
+    .filter((i) => i >= 0);
+  if (taxableIndices.length > 0) {
+    const lastIdx = taxableIndices[taxableIndices.length - 1];
+    const sumOthers = round2(
+      itemsWithTax.reduce((s, it, i) => (i === lastIdx ? s : s + it.taxAmount), 0)
+    );
+    itemsWithTax[lastIdx].taxAmount = round2(Math.max(0, totalTax - sumOthers));
+  }
+
+  return {
+    gstEnabled: true,
+    gstMode: mode,
+    gstRate: totalRate,
+    taxableAmount,
+    cgstRate,
+    cgstAmount,
+    sgstRate,
+    sgstAmount,
+    igstRate,
+    igstAmount,
+    tax: totalTax,
+    items: itemsWithTax,
+  };
+}
+

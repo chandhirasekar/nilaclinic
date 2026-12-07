@@ -266,6 +266,139 @@ export default function SettingsMasterPage() {
                 </span>
               </label>
 
+              {settings.gstOnBills && (
+                <div className="p-4 bg-emerald-50/60 border border-emerald-200 rounded-xl grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1">GST Tax Mode</label>
+                    <select
+                      value={settings.gstConfig?.mode || 'CGST_SGST'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          gstConfig: {
+                            mode: e.target.value as 'CGST_SGST' | 'IGST',
+                            defaultRate: settings.gstConfig?.defaultRate ?? 5,
+                            cgstRate: settings.gstConfig?.cgstRate ?? 2.5,
+                            sgstRate: settings.gstConfig?.sgstRate ?? 2.5,
+                            igstRate: settings.gstConfig?.igstRate ?? 5,
+                          },
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-semibold"
+                    >
+                      <option value="CGST_SGST">CGST + SGST (Intra-State)</option>
+                      <option value="IGST">IGST (Inter-State)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1">Total GST Rate (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="any"
+                      value={settings.gstConfig?.defaultRate ?? 5}
+                      onChange={(e) => {
+                        const rate = Math.max(0, Number(e.target.value) || 0);
+                        const half = Math.round((rate / 2) * 100) / 100;
+                        setSettings({
+                          ...settings,
+                          gstConfig: {
+                            mode: settings.gstConfig?.mode || 'CGST_SGST',
+                            defaultRate: rate,
+                            cgstRate: half,
+                            sgstRate: half,
+                            igstRate: rate,
+                          },
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-bold"
+                    />
+                  </div>
+
+                  {(settings.gstConfig?.mode || 'CGST_SGST') === 'CGST_SGST' ? (
+                    <>
+                      <div>
+                        <label className="block font-bold text-slate-800 mb-1">CGST Rate (%)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="any"
+                          value={settings.gstConfig?.cgstRate ?? 2.5}
+                          onChange={(e) => {
+                            const cgst = Math.max(0, Number(e.target.value) || 0);
+                            const sgst = settings.gstConfig?.sgstRate ?? 2.5;
+                            setSettings({
+                              ...settings,
+                              gstConfig: {
+                                mode: 'CGST_SGST',
+                                defaultRate: Math.round((cgst + sgst) * 100) / 100,
+                                cgstRate: cgst,
+                                sgstRate: sgst,
+                                igstRate: Math.round((cgst + sgst) * 100) / 100,
+                              },
+                            });
+                          }}
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-800 mb-1">SGST Rate (%)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="any"
+                          value={settings.gstConfig?.sgstRate ?? 2.5}
+                          onChange={(e) => {
+                            const sgst = Math.max(0, Number(e.target.value) || 0);
+                            const cgst = settings.gstConfig?.cgstRate ?? 2.5;
+                            setSettings({
+                              ...settings,
+                              gstConfig: {
+                                mode: 'CGST_SGST',
+                                defaultRate: Math.round((cgst + sgst) * 100) / 100,
+                                cgstRate: cgst,
+                                sgstRate: sgst,
+                                igstRate: Math.round((cgst + sgst) * 100) / 100,
+                              },
+                            });
+                          }}
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-bold"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div>
+                      <label className="block font-bold text-slate-800 mb-1">IGST Rate (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="any"
+                        value={settings.gstConfig?.igstRate ?? 5}
+                        onChange={(e) => {
+                          const igst = Math.max(0, Number(e.target.value) || 0);
+                          setSettings({
+                            ...settings,
+                            gstConfig: {
+                              mode: 'IGST',
+                              defaultRate: igst,
+                              cgstRate: Math.round((igst / 2) * 100) / 100,
+                              sgstRate: Math.round((igst / 2) * 100) / 100,
+                              igstRate: igst,
+                            },
+                          });
+                        }}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-bold"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               <label className="flex items-center space-x-2.5 cursor-pointer">
                 <input
                   type="checkbox"

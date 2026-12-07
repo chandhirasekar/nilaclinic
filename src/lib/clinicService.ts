@@ -567,6 +567,13 @@ class ClinicService {
     billFooter: 'Thank you for choosing Nila Clinic! We care for your skin and hair health.',
     printSize: '80mm',
     gstOnBills: false, // Default off in BRD v3.0
+    gstConfig: {
+      mode: 'CGST_SGST',
+      defaultRate: 5,
+      cgstRate: 2.5,
+      sgstRate: 2.5,
+      igstRate: 5,
+    },
     maxStaffDiscountPercent: 100,
     staffCanEditPrice: false,
     backDatedBillingRoles: ['admin'],
@@ -1981,6 +1988,10 @@ class ClinicService {
       ...this.clinicSettings.endOfDayEmail,
       ...(raw?.endOfDayEmail || {}),
     };
+    const mergedGstConfig = {
+      ...this.clinicSettings.gstConfig,
+      ...(raw?.gstConfig || {}),
+    };
     const hasDbPass = Boolean((mergedEndOfDay.smtpPass || '').trim());
     const hasEnvPass = Boolean((process.env.SMTP_PASS || process.env.EMAIL_PASS || '').trim());
     const { smtpPass: _secretPass, ...safeEndOfDay } = mergedEndOfDay;
@@ -1988,6 +1999,7 @@ class ClinicService {
       ...this.clinicSettings,
       ...(raw || {}),
       _id: raw?._id?.toString(),
+      gstConfig: mergedGstConfig,
       endOfDayEmail: {
         ...safeEndOfDay,
         smtpUser: safeEndOfDay.smtpUser || (process.env.SMTP_USER || process.env.EMAIL_USER || '').trim(),
@@ -3626,7 +3638,7 @@ class ClinicService {
         }
         if (status) query.status = status;
 
-        const projection = options?.selectFields || 'invoiceNo storeId customerId customerName customerMobile customerPhone date items subtotal discount tax grandTotal payableAmount paidAmount balanceAmount payments changeAmount tipAmount tipStaffName rowDiscountTotal billDiscountType billDiscountValue paymentMethod status staffName visitId remarks createdAt paidAt';
+        const projection = options?.selectFields || 'invoiceNo storeId customerId customerName customerMobile customerPhone date items subtotal discount tax gstEnabled gstMode gstRate taxableAmount cgstRate cgstAmount sgstRate sgstAmount igstRate igstAmount grandTotal payableAmount paidAmount balanceAmount payments changeAmount tipAmount tipStaffName rowDiscountTotal billDiscountType billDiscountValue paymentMethod status staffName visitId remarks createdAt paidAt';
 
         const docs = await (Invoice as any)
           .find(query)
@@ -4169,6 +4181,16 @@ class ClinicService {
       billDiscountValue: data.billDiscountValue || 0,
       discount: data.discount || 0,
       tax: data.tax || 0,
+      gstEnabled: Boolean(data.gstEnabled),
+      gstMode: data.gstMode,
+      gstRate: data.gstRate ?? 0,
+      taxableAmount: data.taxableAmount ?? 0,
+      cgstRate: data.cgstRate ?? 0,
+      cgstAmount: data.cgstAmount ?? 0,
+      sgstRate: data.sgstRate ?? 0,
+      sgstAmount: data.sgstAmount ?? 0,
+      igstRate: data.igstRate ?? 0,
+      igstAmount: data.igstAmount ?? 0,
       grandTotal: data.grandTotal || 0,
       tipAmount: data.tipAmount || 0,
       tipStaffName: data.tipStaffName || '',

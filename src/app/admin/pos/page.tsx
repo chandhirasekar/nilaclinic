@@ -47,7 +47,7 @@ import { useMasterData } from '@/hooks/useMasterData';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
 import { PosGridSkeleton } from '@/components/ui/skeletons/PosGridSkeleton';
 import PackageSchedulerModal from '@/components/admin/PackageSchedulerModal';
-import { calculateLineItem, round2 } from '@/lib/billingCalculations';
+import { calculateGstBreakdown, calculateLineItem, round2 } from '@/lib/billingCalculations';
 
 function QuickSalePOSContent() {
   const { user, selectedStore, stores, currentStoreObj } = useClinic();
@@ -563,6 +563,10 @@ function QuickSalePOSContent() {
     const defaultStaff = activeStaffList[0]?.name || staffList[0]?.name || 'Attending Specialist';
     const defaultStaffId = activeStaffList[0]?._id || staffList[0]?._id;
 
+    const mins = type === 'service' ? Number((item as IService).duration) || 0 : 0;
+    const durationLabel =
+      mins > 0 ? (mins >= 60 && mins % 60 === 0 ? `${mins / 60} Hr` : `${mins} Mins`) : undefined;
+
     const newItem: IQuickSaleItem = {
       type,
       itemId: item._id,
@@ -573,6 +577,7 @@ function QuickSalePOSContent() {
       price: item.price,
       discountPercent: 0,
       discountAmount: 0,
+      duration: durationLabel,
       total: item.price,
     };
 
@@ -585,6 +590,10 @@ function QuickSalePOSContent() {
     const defaultStaff = activeStaffList[0]?.name || staffList[0]?.name || 'Attending Specialist';
     const defaultStaffId = activeStaffList[0]?._id || staffList[0]?._id;
 
+    const expiryYMD = pkg.validityDays
+      ? new Date(Date.now() + pkg.validityDays * 86400000).toISOString().split('T')[0]
+      : undefined;
+
     const newItem: IQuickSaleItem = {
       type: 'package',
       itemId: pkg._id,
@@ -595,6 +604,7 @@ function QuickSalePOSContent() {
       price: pkg.price,
       discountPercent: 0,
       discountAmount: 0,
+      validityExpiryDate: expiryYMD,
       total: pkg.price,
     };
 
@@ -708,12 +718,13 @@ function QuickSalePOSContent() {
   }
   if (billDiscountAmount > subtotal) billDiscountAmount = subtotal;
 
-  // GST (if enabled in settings)
+  // GST (if enabled in settings — configurable via settings.gstConfig, never hardcoded)
   const isGstOn = Boolean(settings?.gstOnBills);
-  const gstAmount = isGstOn ? Math.round(Math.max(0, subtotal - billDiscountAmount) * 0.18) : 0;
+  const gstBreakdown = calculateGstBreakdown(items, billDiscountAmount, isGstOn, settings?.gstConfig);
+  const gstAmount = gstBreakdown.tax;
 
-  const grandTotal = Math.max(0, subtotal - billDiscountAmount + gstAmount);
-  const payableAmount = Math.max(0, grandTotal + Math.max(0, Number(tipAmount) || 0));
+  const grandTotal = round2(Math.max(0, gstBreakdown.taxableAmount + gstAmount));
+  const payableAmount = round2(Math.max(0, grandTotal + Math.max(0, Number(tipAmount) || 0)));
 
   // Payment splits calculation
   const cashRaw = Number(payments['Cash']) || 0;
@@ -1907,10 +1918,29 @@ function QuickSalePOSContent() {
               )}
 
               {isGstOn && (
-                <div className="flex justify-between text-slate-500 font-medium">
-                  <span>GST (18%)</span>
-                  <span>₹{gstAmount.toFixed(2)}</span>
-                </div>
+                <>
+                  <div className="flex justify-between text-slate-600 font-medium">
+                    <span>Net Taxable Amount</span>
+                    <span>₹{gstBreakdown.taxableAmount.toFixed(2)}</span>
+                  </div>
+                  {gstBreakdown.gstMode === 'IGST' ? (
+                    <div className="flex justify-between text-slate-600 font-medium">
+                      <span>IGST ({gstBreakdown.igstRate}%)</span>
+                      <span>₹{gstBreakdown.igstAmount.toFixed(2)}</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex justify-between text-slate-600 font-medium">
+                        <span>CGST ({gstBreakdown.cgstRate}%)</span>
+                        <span>₹{gstBreakdown.cgstAmount.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between text-slate-600 font-medium">
+                        <span>SGST ({gstBreakdown.sgstRate}%)</span>
+                        <span>₹{gstBreakdown.sgstAmount.toFixed(2)}</span>
+                      </div>
+                    </>
+                  )}
+                </>
               )}
 
               <div className="flex justify-between items-center text-sm font-bold text-slate-800 pt-2 border-t border-slate-200">

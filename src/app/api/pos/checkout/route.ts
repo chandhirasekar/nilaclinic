@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import clinicService from '@/lib/clinicService';
-import { calculateLineItem, round2 } from '@/lib/billingCalculations';
+import { calculateGstBreakdown, calculateLineItem, round2 } from '@/lib/billingCalculations';
 
 export async function POST(req: Request) {
   try {
@@ -133,11 +133,17 @@ export async function POST(req: Request) {
     }
     computedBillDiscount = Math.min(computedSubtotal, Math.max(0, computedBillDiscount));
 
-    const discountedEligible = Math.max(0, computedSubtotal - computedBillDiscount);
-    const computedTax = settings.gstOnBills ? Math.round(discountedEligible * 0.18) : 0;
-    const computedGrandTotal = Math.max(0, discountedEligible + computedTax);
+    const gstResult = calculateGstBreakdown(
+      sanitizedItems,
+      computedBillDiscount,
+      Boolean(settings.gstOnBills),
+      settings.gstConfig
+    );
+    const computedTax = gstResult.tax;
+    const itemsWithTax = gstResult.items;
+    const computedGrandTotal = round2(Math.max(0, gstResult.taxableAmount + computedTax));
     const safeTipAmount = Math.max(0, Number(tipAmount) || 0);
-    const computedPayableAmount = Math.max(0, computedGrandTotal + safeTipAmount);
+    const computedPayableAmount = round2(Math.max(0, computedGrandTotal + safeTipAmount));
 
     // BUG-12: Reject checkout if any line item attending staff or tip staff is deactivated
     const allStaff = await clinicService.getStaff();
@@ -233,13 +239,23 @@ export async function POST(req: Request) {
           customerName: customerName || existing.customerName,
           customerMobile: customerMobile || customerPhone || existing.customerMobile,
           date: date || todayStr,
-          items: sanitizedItems.length > 0 ? sanitizedItems : existing.items,
+          items: itemsWithTax.length > 0 ? itemsWithTax : existing.items,
           subtotal: computedSubtotal,
           rowDiscountTotal: computedRowDiscountTotal,
           billDiscountType,
           billDiscountValue: rawBillDiscVal,
           discount: computedBillDiscount,
           tax: computedTax,
+          gstEnabled: gstResult.gstEnabled,
+          gstMode: gstResult.gstMode,
+          gstRate: gstResult.gstRate,
+          taxableAmount: gstResult.taxableAmount,
+          cgstRate: gstResult.cgstRate,
+          cgstAmount: gstResult.cgstAmount,
+          sgstRate: gstResult.sgstRate,
+          sgstAmount: gstResult.sgstAmount,
+          igstRate: gstResult.igstRate,
+          igstAmount: gstResult.igstAmount,
           grandTotal: computedGrandTotal,
           tipAmount: safeTipAmount,
           tipStaffName: tipStaffName || '',
@@ -282,13 +298,23 @@ export async function POST(req: Request) {
         customerName: customerName || 'Walk-in Client',
         customerMobile: customerMobile || customerPhone || '+91 90000 00000',
         date: date || todayStr,
-        items: sanitizedItems,
+        items: itemsWithTax,
         subtotal: computedSubtotal,
         rowDiscountTotal: computedRowDiscountTotal,
         billDiscountType,
         billDiscountValue: rawBillDiscVal,
         discount: computedBillDiscount,
         tax: computedTax,
+        gstEnabled: gstResult.gstEnabled,
+        gstMode: gstResult.gstMode,
+        gstRate: gstResult.gstRate,
+        taxableAmount: gstResult.taxableAmount,
+        cgstRate: gstResult.cgstRate,
+        cgstAmount: gstResult.cgstAmount,
+        sgstRate: gstResult.sgstRate,
+        sgstAmount: gstResult.sgstAmount,
+        igstRate: gstResult.igstRate,
+        igstAmount: gstResult.igstAmount,
         grandTotal: computedGrandTotal,
         tipAmount: safeTipAmount,
         tipStaffName: tipStaffName || '',
