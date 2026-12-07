@@ -25,6 +25,7 @@ export async function POST(req: Request) {
       payableAmount,
       payments,
       paidAmount,
+      allowPartialPayment,
       changeAmount,
       paymentMethod,
       remarks,
@@ -164,14 +165,39 @@ export async function POST(req: Request) {
       }
     }
 
-    // FR-46: Validate payments add up to payable amount (supports ₹0 total when 100% discounted)
+    // FR-46 + Change 2: Validate payments (supports full payment by default, or partial payment leaving balanceAmount)
     const targetPayable = computedPayableAmount;
     let finalPayments = payments || [];
     let finalPaidAmount = paidAmount !== undefined ? Math.max(0, Number(paidAmount) || 0) : targetPayable;
     let finalChangeAmount = Math.max(0, Number(changeAmount) || 0);
+    let finalBalanceAmount = 0;
 
-    // If single payment mode or no payments specified, auto-adjust to targetPayable
-    if (!finalPayments || finalPayments.length <= 1) {
+    if (allowPartialPayment) {
+      const enteredSum = round2(finalPayments.reduce((acc: number, p: any) => acc + (Number(p.amount) || 0), 0));
+      const candidatePaid = enteredSum > 0 ? enteredSum : round2(Math.max(0, Number(paidAmount) || 0));
+      if (candidatePaid > targetPayable + 0.01) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `Paid amount (₹${candidatePaid}) cannot exceed payable amount (₹${targetPayable}) on a partial payment.`,
+          },
+          { status: 400 }
+        );
+      }
+      finalPaidAmount = round2(Math.min(targetPayable, Math.max(0, candidatePaid)));
+      finalBalanceAmount = round2(Math.max(0, targetPayable - finalPaidAmount));
+      finalPayments = (finalPayments || []).filter((p: any) => Number(p.amount) > 0);
+      if (finalPaidAmount > 0 && finalPayments.length === 0) {
+        const mode = paymentMethod || 'Cash';
+        finalPayments = [
+          {
+            mode,
+            amount: finalPaidAmount,
+            type: mode.toLowerCase() === 'cash' ? 'cash' : 'non-cash',
+          },
+        ];
+      }
+    } else if (!finalPayments || finalPayments.length <= 1) {
       const mode = finalPayments?.[0]?.mode || paymentMethod || 'Cash';
       const origAmt = Number(finalPayments?.[0]?.amount) || targetPayable;
       if (mode.toLowerCase() === 'cash' && origAmt > targetPayable) {
@@ -220,11 +246,12 @@ export async function POST(req: Request) {
           payableAmount: targetPayable,
           payments: finalPayments,
           paidAmount: finalPaidAmount,
+          balanceAmount: finalBalanceAmount,
           changeAmount: finalChangeAmount,
-          paymentMethod: paymentMethod || (finalPayments?.[0]?.mode) || 'Cash',
+          paymentMethod: paymentMethod || (finalPayments?.[0]?.mode) || (finalPaidAmount === 0 && targetPayable > 0 ? 'Unpaid' : 'Cash'),
           remarks: remarks || existing.remarks || '',
           staffName: staffName || existing.staffName || 'Staff',
-          status: 'Paid',
+          status: allowPartialPayment && finalPaidAmount === 0 && targetPayable > 0 ? 'Unpaid' : 'Paid',
           paidAt: new Date().toISOString(),
           visitId: visitId || existing.visitId,
         });
@@ -268,11 +295,12 @@ export async function POST(req: Request) {
         payableAmount: targetPayable,
         payments: finalPayments,
         paidAmount: finalPaidAmount,
+        balanceAmount: finalBalanceAmount,
         changeAmount: finalChangeAmount,
-        paymentMethod: paymentMethod || (finalPayments?.[0]?.mode) || 'Cash',
+        paymentMethod: paymentMethod || (finalPayments?.[0]?.mode) || (finalPaidAmount === 0 && targetPayable > 0 ? 'Unpaid' : 'Cash'),
         remarks: remarks || '',
         staffName: staffName || 'Staff',
-        status: status || 'Paid',
+        status: allowPartialPayment && finalPaidAmount === 0 && targetPayable > 0 ? 'Unpaid' : (status || 'Paid'),
         visitId,
       });
     }

@@ -13,6 +13,7 @@ import Visit from '@/lib/models/Visit';
 import Appointment from '@/lib/models/Appointment';
 import PackageMaster from '@/lib/models/PackageMaster';
 import CustomerPackage from '@/lib/models/CustomerPackage';
+import BalancePayment from '@/lib/models/BalancePayment';
 import {
   IStore,
   IStaff,
@@ -22,6 +23,7 @@ import {
   IClinicSettings,
   ICustomer,
   IInvoice,
+  IBalancePayment,
   IUser,
   IVisit,
   IAppointment,
@@ -30,7 +32,7 @@ import {
 } from '@/types';
 
 import { getStoreAliases, canonicalStoreCode } from '@/lib/storeHelpers';
-import { calculateLineItem, round2 } from '@/lib/billingCalculations';
+import { calculateLineItem, getInvoiceBalance, round2 } from '@/lib/billingCalculations';
 import { deleteFromR2, deleteMultipleFromR2 } from '@/lib/r2';
 export { getStoreAliases, canonicalStoreCode };
 
@@ -875,6 +877,8 @@ class ClinicService {
       paidAt: new Date(Date.now() - 14300000).toISOString(),
     },
   ];
+
+  private balancePayments: IBalancePayment[] = [];
 
   // ================= STORES (M1) =================
   async getStores(): Promise<IStore[]> {
@@ -3622,7 +3626,7 @@ class ClinicService {
         }
         if (status) query.status = status;
 
-        const projection = options?.selectFields || 'invoiceNo storeId customerId customerName customerMobile customerPhone date items subtotal discount tax grandTotal payableAmount paidAmount payments changeAmount tipAmount tipStaffName rowDiscountTotal billDiscountType billDiscountValue paymentMethod status staffName visitId remarks createdAt paidAt';
+        const projection = options?.selectFields || 'invoiceNo storeId customerId customerName customerMobile customerPhone date items subtotal discount tax grandTotal payableAmount paidAmount balanceAmount payments changeAmount tipAmount tipStaffName rowDiscountTotal billDiscountType billDiscountValue paymentMethod status staffName visitId remarks createdAt paidAt';
 
         const docs = await (Invoice as any)
           .find(query)
@@ -3736,16 +3740,15 @@ class ClinicService {
         ) || null;
     }
 
-    const paidInvoices = invDocs.filter((inv) => inv.status === 'Paid');
-    const unpaidInvoices = invDocs.filter((inv) => inv.status === 'Unpaid');
+    const paidInvoices = invDocs.filter((inv) => inv.status === 'Paid' && !inv.isDeleted);
+    const unpaidInvoices = invDocs.filter((inv) => !inv.isDeleted && getInvoiceBalance(inv) > 0);
 
     const totalRevenue = paidInvoices.reduce(
       (sum, inv) => sum + Number(inv.payableAmount ?? inv.grandTotal ?? inv.paidAmount ?? 0),
       0
     );
-    const unpaidTotal = unpaidInvoices.reduce(
-      (sum, inv) => sum + Number(inv.payableAmount ?? inv.grandTotal ?? 0),
-      0
+    const unpaidTotal = round2(
+      invDocs.reduce((sum, inv) => sum + getInvoiceBalance(inv), 0)
     );
 
     // Distinct visit count combining consultation visits and standalone paid POS bills
@@ -4172,6 +4175,7 @@ class ClinicService {
       payableAmount: data.payableAmount || data.grandTotal || 0,
       payments: data.payments || [],
       paidAmount: data.status === 'Paid' ? (data.paidAmount ?? data.payableAmount ?? data.grandTotal ?? 0) : (data.paidAmount ?? 0),
+      balanceAmount: data.balanceAmount ?? 0,
       changeAmount: data.changeAmount || 0,
       paymentMethod: data.paymentMethod || 'Cash',
       remarks: data.remarks || '',
@@ -4444,6 +4448,7 @@ class ClinicService {
       newPaidAmount: nextPaidAmount,
     };
 
+    const nextBalance = round2(Math.max(0, computedPayable - nextPaidAmount));
     const nextStatus = nextPaidAmount <= 0 && computedPayable > 0 ? 'Unpaid' : 'Paid';
     const updates: any = {
       items: sanitizedItems,
@@ -4456,6 +4461,7 @@ class ClinicService {
       grandTotal: computedGrandTotal,
       payableAmount: computedPayable,
       paidAmount: nextPaidAmount,
+      balanceAmount: nextBalance,
       payments: nextPayments,
       paymentMethod: payload.paymentMethod || nextPayments?.[0]?.mode || existing.paymentMethod || 'Cash',
       remarks: payload.remarks !== undefined ? payload.remarks : existing.remarks,
@@ -4613,6 +4619,283 @@ class ClinicService {
       return this.invoices[idx];
     }
     return null;
+  }
+
+  // ================= CLIENT BALANCE PAYABLE (Change 2) =================
+  async getClientOutstandingBalance(customerId?: string, mobile?: string): Promise<{
+    totalBalance: number;
+    invoices: Array<IInvoice & { outstanding: number }>;
+  }> {
+    const cleanCid = (customerId || '').trim();
+    const digits = (mobile || '').replace(/[^0-9]/g, '');
+    const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+
+    if (!cleanCid && last10.length < 5) {
+      return { totalBalance: 0, invoices: [] };
+    }
+
+    let invDocs: IInvoice[] = [];
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const orClauses: any[] = [];
+        if (cleanCid) orClauses.push({ customerId: cleanCid });
+        if (last10.length >= 5) {
+          orClauses.push({ customerMobile: { $regex: last10 } }, { customerPhone: { $regex: last10 } });
+        }
+        const docs = await (Invoice as any)
+          .find({
+            $or: orClauses,
+            isDeleted: { $ne: true },
+            status: { $ne: 'Cancelled' },
+          })
+          .sort({ date: 1, createdAt: 1 })
+          .lean();
+        invDocs = (docs || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
+      } else {
+        throw new Error('offline');
+      }
+    } catch {
+      const matchPhone = (p?: string) => Boolean(last10 && p && p.replace(/[^0-9]/g, '').includes(last10));
+      invDocs = this.invoices
+        .filter(
+          (inv) =>
+            !inv.isDeleted &&
+            inv.status !== 'Cancelled' &&
+            ((cleanCid && inv.customerId === cleanCid) ||
+              matchPhone(inv.customerMobile) ||
+              matchPhone(inv.customerPhone))
+        )
+        .sort((a, b) => new Date(a.createdAt || a.date).getTime() - new Date(b.createdAt || b.date).getTime());
+    }
+
+    const owingInvoices = invDocs
+      .map((inv) => ({ ...inv, outstanding: getInvoiceBalance(inv) }))
+      .filter((inv) => inv.outstanding > 0);
+
+    const totalBalance = round2(owingInvoices.reduce((s, inv) => s + inv.outstanding, 0));
+    return { totalBalance, invoices: owingInvoices };
+  }
+
+  async collectClientBalance(data: {
+    storeId: string;
+    customerId?: string;
+    customerName: string;
+    customerMobile: string;
+    amount: number;
+    paymentMode: string;
+    date?: string;
+    paidAt?: string;
+    collectedBy: string;
+    collectedByRole?: string;
+    notes?: string;
+  }): Promise<{ payment: IBalancePayment; remainingBalance: number }> {
+    const amount = round2(Number(data.amount) || 0);
+    if (amount <= 0) {
+      throw new Error('Balance payment amount must be greater than ₹0.');
+    }
+
+    const { totalBalance, invoices: owingInvoices } = await this.getClientOutstandingBalance(
+      data.customerId,
+      data.customerMobile
+    );
+
+    if (totalBalance <= 0 || owingInvoices.length === 0) {
+      throw new Error('This client has no outstanding balance to collect.');
+    }
+    if (amount > totalBalance + 0.01) {
+      throw new Error(
+        `Amount ₹${amount.toLocaleString('en-IN')} exceeds client's outstanding balance (₹${totalBalance.toLocaleString('en-IN')}).`
+      );
+    }
+
+    // Allocate oldest balance first (FIFO) without altering original sale items or totals
+    let remainingToAllocate = Math.min(amount, totalBalance);
+    const allocations: Array<{
+      invoiceNo: string;
+      invoiceId?: string;
+      amountSettled: number;
+      previousBalance: number;
+      newBalance: number;
+    }> = [];
+
+    for (const inv of owingInvoices) {
+      if (remainingToAllocate <= 0) break;
+      const settle = round2(Math.min(remainingToAllocate, inv.outstanding));
+      if (settle <= 0) continue;
+      const prevPaid = round2(Number(inv.paidAmount ?? 0));
+      const newPaid = round2(prevPaid + settle);
+      const newBalance = round2(Math.max(0, inv.outstanding - settle));
+
+      allocations.push({
+        invoiceNo: inv.invoiceNo,
+        invoiceId: inv._id ? String(inv._id) : undefined,
+        amountSettled: settle,
+        previousBalance: inv.outstanding,
+        newBalance,
+      });
+
+      remainingToAllocate = round2(remainingToAllocate - settle);
+
+      try {
+        const db = await connectToDatabase();
+        if (db) {
+          const query = inv._id && mongoose.isValidObjectId(inv._id)
+            ? { _id: inv._id }
+            : { invoiceNo: inv.invoiceNo };
+          await (Invoice as any).findOneAndUpdate(query, {
+            $set: {
+              paidAmount: newPaid,
+              balanceAmount: newBalance,
+            },
+          });
+        }
+      } catch (err) {
+        console.error('Failed to update invoice balance in DB:', err);
+      }
+
+      const memIdx = this.invoices.findIndex((m) => m.invoiceNo === inv.invoiceNo || m._id === inv._id);
+      if (memIdx !== -1) {
+        this.invoices[memIdx].paidAmount = newPaid;
+        this.invoices[memIdx].balanceAmount = newBalance;
+      }
+    }
+
+    const now = new Date();
+    const dateStr = data.date || getLocalDateString(now);
+    const paidAtStr = data.paidAt || now.toISOString();
+    const receiptNo = `BAL-${(data.storeId || 'NILA').toUpperCase()}-${Date.now().toString().slice(-6)}`;
+
+    const paymentRecord: IBalancePayment = {
+      receiptNo,
+      storeId: (data.storeId || 'NILA-TH').toUpperCase(),
+      customerId: data.customerId,
+      customerName: data.customerName || 'Client',
+      customerMobile: data.customerMobile || '',
+      amount,
+      paymentMode: data.paymentMode || 'Cash',
+      date: dateStr,
+      paidAt: paidAtStr,
+      collectedBy: data.collectedBy || 'Staff',
+      collectedByRole: data.collectedByRole || 'staff',
+      notes: data.notes || '',
+      allocations,
+      createdAt: now.toISOString(),
+    };
+
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const doc = await (BalancePayment as any).create(paymentRecord);
+        const saved = doc.toObject();
+        saved._id = saved._id.toString();
+        this.balancePayments.unshift(saved);
+        return {
+          payment: saved,
+          remainingBalance: round2(Math.max(0, totalBalance - amount)),
+        };
+      }
+    } catch (err) {
+      console.error('Error saving BalancePayment in MongoDB:', err);
+      throw err;
+    }
+
+    const fallback = { ...paymentRecord, _id: `bal-${Date.now()}` };
+    this.balancePayments.unshift(fallback);
+    return {
+      payment: fallback,
+      remainingBalance: round2(Math.max(0, totalBalance - amount)),
+    };
+  }
+
+  async getSalesActivityBalanceSummary(options: {
+    storeCode?: string;
+    fromDate?: string;
+    toDate?: string;
+  }): Promise<{
+    totalOutstandingBalance: number;
+    balanceCollectedInRange: number;
+    owingClients: Array<{ customerId?: string; name: string; mobile: string; balance: number }>;
+    balancePaymentsInRange: IBalancePayment[];
+  }> {
+    const today = getLocalDateString();
+    const fromDate = (options.fromDate || today).trim();
+    const toDate = (options.toDate || fromDate).trim();
+    const storeCode = options.storeCode;
+
+    let allInvoices: IInvoice[] = [];
+    let allPayments: IBalancePayment[] = [];
+
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const invQuery: any = { isDeleted: { $ne: true }, status: { $ne: 'Cancelled' } };
+        const payQuery: any = { date: { $gte: fromDate, $lte: toDate } };
+        if (storeCode && storeCode !== 'ALL') {
+          const aliases = getStoreAliases(storeCode);
+          invQuery.storeId = { $in: aliases };
+          payQuery.storeId = { $in: aliases };
+        }
+        const [invDocs, payDocs] = await Promise.all([
+          (Invoice as any)
+            .find(invQuery)
+            .select('invoiceNo storeId customerId customerName customerMobile customerPhone payableAmount grandTotal paidAmount balanceAmount status isDeleted')
+            .lean(),
+          (BalancePayment as any).find(payQuery).sort({ paidAt: -1, createdAt: -1 }).lean(),
+        ]);
+        allInvoices = (invDocs || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
+        allPayments = (payDocs || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
+      } else {
+        throw new Error('offline');
+      }
+    } catch {
+      const aliases = storeCode && storeCode !== 'ALL' ? getStoreAliases(storeCode).map((a) => a.toUpperCase()) : null;
+      allInvoices = this.invoices.filter((inv) => {
+        if (inv.isDeleted || inv.status === 'Cancelled') return false;
+        if (aliases) return aliases.includes((inv.storeId || '').toUpperCase());
+        return true;
+      });
+      allPayments = this.balancePayments.filter((p) => {
+        if (aliases && !aliases.includes((p.storeId || '').toUpperCase())) return false;
+        return p.date >= fromDate && p.date <= toDate;
+      });
+    }
+
+    // Group unpaid balances per client (shared customerId or normalized 10-digit mobile)
+    const clientMap = new Map<string, { customerId?: string; name: string; mobile: string; balance: number }>();
+    let totalOutstandingBalance = 0;
+
+    for (const inv of allInvoices) {
+      const bal = getInvoiceBalance(inv);
+      if (bal <= 0) continue;
+      totalOutstandingBalance = round2(totalOutstandingBalance + bal);
+      const mob = inv.customerMobile || inv.customerPhone || '';
+      const digits = mob.replace(/[^0-9]/g, '').slice(-10);
+      const key = inv.customerId ? `cid:${inv.customerId}` : digits ? `mob:${digits}` : `name:${inv.customerName}`;
+      const existing = clientMap.get(key);
+      if (existing) {
+        existing.balance = round2(existing.balance + bal);
+      } else {
+        clientMap.set(key, {
+          customerId: inv.customerId,
+          name: inv.customerName || 'Client',
+          mobile: mob || '-',
+          balance: bal,
+        });
+      }
+    }
+
+    const owingClients = Array.from(clientMap.values()).sort((a, b) => b.balance - a.balance);
+    const balanceCollectedInRange = round2(
+      allPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    );
+
+    return {
+      totalOutstandingBalance,
+      balanceCollectedInRange,
+      owingClients,
+      balancePaymentsInRange: allPayments,
+    };
   }
 }
 

@@ -213,6 +213,7 @@ export interface IInvoice {
   payableAmount?: number;
   payments?: IPaymentSplit[];
   paidAmount?: number;
+  balanceAmount?: number;
   changeAmount?: number;
   paymentMethod?: string;
   remarks?: string;
@@ -227,6 +228,32 @@ export interface IInvoice {
   visitId?: string;
   createdAt: string;
   paidAt?: string;
+}
+
+export interface IBalanceAllocation {
+  invoiceNo: string;
+  invoiceId?: string;
+  amountSettled: number;
+  previousBalance: number;
+  newBalance: number;
+}
+
+export interface IBalancePayment {
+  _id?: any;
+  receiptNo: string;
+  storeId: string;
+  customerId?: string;
+  customerName: string;
+  customerMobile: string;
+  amount: number;
+  paymentMode: string;
+  date: string;
+  paidAt: string;
+  collectedBy: string;
+  collectedByRole?: string;
+  notes?: string;
+  allocations: IBalanceAllocation[];
+  createdAt?: string;
 }
 
 // Packages (for Phase 2)

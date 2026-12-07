@@ -112,9 +112,24 @@ function QuickSalePOSContent() {
   const [tipAmount, setTipAmount] = useState<number>(0);
   const [tipStaffName, setTipStaffName] = useState<string>('');
 
-  // Split Payments (FR-46)
+  // Split Payments (FR-46) + Partial Payment / Balance Due (Change 2)
   const [payments, setPayments] = useState<Record<string, number>>({});
   const [cashTendered, setCashTendered] = useState<number>(0);
+  const [allowPartialPayment, setAllowPartialPayment] = useState<boolean>(false);
+
+  // Client Outstanding Balance & Collect Balance Modal (Change 2)
+  const [clientBalanceInfo, setClientBalanceInfo] = useState<{
+    totalBalance: number;
+    invoices: Array<IInvoice & { outstanding: number }>;
+  }>({ totalBalance: 0, invoices: [] });
+  const [isLoadingBalance, setIsLoadingBalance] = useState(false);
+  const [showCollectBalanceModal, setShowCollectBalanceModal] = useState(false);
+  const [collectAmount, setCollectAmount] = useState<string>('');
+  const [collectMode, setCollectMode] = useState<string>('Cash');
+  const [collectDateTime, setCollectDateTime] = useState<string>('');
+  const [collectNotes, setCollectNotes] = useState<string>('');
+  const [collectError, setCollectError] = useState<string>('');
+  const [isCollectingBalance, setIsCollectingBalance] = useState(false);
 
   // Print & Receipt Modal
   const [lastInvoice, setLastInvoice] = useState<IInvoice | null>(null);
@@ -394,7 +409,36 @@ function QuickSalePOSContent() {
       .finally(() => setIsLoadingActivity(false));
   };
 
-  // Load customer packages & bill/visit activity when selectedCustomer changes
+  // Load client outstanding balance across branches (Change 2)
+  const loadClientBalance = (cust?: ICustomer | null, rawMobile?: string) => {
+    const cid = cust?.customerId || (cust?._id ? String(cust._id) : '');
+    const mob = cust?.mobile || (cust as any)?.phone || rawMobile || '';
+    const digits = mob.replace(/[^0-9]/g, '');
+    if (!cid && digits.length < 5) {
+      setClientBalanceInfo({ totalBalance: 0, invoices: [] });
+      return;
+    }
+    setIsLoadingBalance(true);
+    const params = new URLSearchParams();
+    if (cid) params.set('customerId', cid);
+    if (mob) params.set('mobile', mob);
+    fetch(`/api/balances?${params.toString()}`)
+      .then((res) => res.json())
+      .then((json) => {
+        if (json.success && json.data) {
+          setClientBalanceInfo({
+            totalBalance: Number(json.data.totalBalance || 0),
+            invoices: json.data.invoices || [],
+          });
+        } else {
+          setClientBalanceInfo({ totalBalance: 0, invoices: [] });
+        }
+      })
+      .catch(() => setClientBalanceInfo({ totalBalance: 0, invoices: [] }))
+      .finally(() => setIsLoadingBalance(false));
+  };
+
+  // Load customer packages & bill/visit activity & outstanding balance when selectedCustomer changes
   useEffect(() => {
     let cancelled = false;
     if (selectedCustomer) {
@@ -412,15 +456,29 @@ function QuickSalePOSContent() {
           if (!cancelled) setCustomerPackages([]);
         });
       loadCustomerActivity(selectedCustomer);
+      loadClientBalance(selectedCustomer);
     } else {
       setCustomerPackages([]);
       setCustomerActivity(null);
       setSelectedActivityBill(null);
+      setClientBalanceInfo({ totalBalance: 0, invoices: [] });
     }
     return () => {
       cancelled = true;
     };
   }, [selectedCustomer]);
+
+  // Also check outstanding balance as soon as a 10+ digit mobile number is typed (even before picking)
+  const debouncedMobileForBalance = useDebounce(searchMobile, 300);
+  useEffect(() => {
+    if (selectedCustomer) return;
+    const digits = debouncedMobileForBalance.replace(/[^0-9]/g, '');
+    if (digits.length >= 10) {
+      loadClientBalance(null, debouncedMobileForBalance);
+    } else {
+      setClientBalanceInfo({ totalBalance: 0, invoices: [] });
+    }
+  }, [debouncedMobileForBalance, selectedCustomer]);
 
   // 300ms Debounced mobile lookup (avoids firing API queries on every keystroke)
   const debouncedSearchMobile = useDebounce(searchMobile, 300);
@@ -675,8 +733,9 @@ function QuickSalePOSContent() {
   const totalPaidAcrossModes = nonCashTotal + effectiveCashApplied;
   const balanceRemaining = payableAmount - totalPaidAcrossModes;
 
-  // Auto-sync single payment mode when payableAmount changes (supports ₹0 when 100% discounted)
+  // Auto-sync single payment mode when payableAmount changes (unless Partial Payment is enabled)
   useEffect(() => {
+    if (allowPartialPayment) return;
     if (payableAmount <= 0) {
       setPayments((prev) => {
         const zeroed: Record<string, number> = {};
@@ -698,7 +757,7 @@ function QuickSalePOSContent() {
       }
       return prev;
     });
-  }, [payableAmount]);
+  }, [payableAmount, allowPartialPayment]);
 
   // Cash Tendered (the actual currency note / cash handed over by the patient):
   // If the user entered 2000 in Cash or in Cash Tendered, effectiveCashTendered is 2000.
@@ -768,8 +827,22 @@ function QuickSalePOSContent() {
       return;
     }
 
-    // If only one payment mode is used (or none), auto-balance to payableAmount to eliminate discrepancy
-    if (nonZeroModes.length <= 1) {
+    // Partial payment vs full payment validation (Change 2)
+    if (allowPartialPayment) {
+      const enteredTotal = round2(
+        Object.values(finalPayments).reduce((sum, v) => sum + Math.max(0, Number(v) || 0), 0)
+      );
+      if (enteredTotal > payableAmount + 0.01) {
+        alert(`Paid amount (₹${enteredTotal.toFixed(2)}) cannot exceed payable amount (₹${payableAmount.toFixed(2)}).`);
+        return;
+      }
+      const dueAmount = round2(Math.max(0, payableAmount - enteredTotal));
+      if (dueAmount > 0 && !selectedCustomer && !searchMobile.trim()) {
+        alert('Please select a customer or enter a mobile number when leaving a balance due.');
+        return;
+      }
+    } else if (nonZeroModes.length <= 1) {
+      // If only one payment mode is used (or none), auto-balance to payableAmount to eliminate discrepancy
       const mode = nonZeroModes[0]?.[0] || 'Cash';
       const enteredAmt = Number(nonZeroModes[0]?.[1] || 0);
       if (mode === 'Cash' && enteredAmt > payableAmount) {
@@ -804,6 +877,10 @@ function QuickSalePOSContent() {
         };
       });
 
+    const computedPaidNow = allowPartialPayment
+      ? round2(paymentSplits.reduce((s, p) => s + (Number(p.amount) || 0), 0))
+      : payableAmount;
+
     const payload = {
       invoiceNo: activeInvoiceNo || undefined,
       storeId: selectedStore,
@@ -823,8 +900,9 @@ function QuickSalePOSContent() {
       tipStaffName,
       payableAmount,
       payments: paymentSplits,
-      paidAmount: payableAmount,
-      changeAmount,
+      paidAmount: computedPaidNow,
+      allowPartialPayment,
+      changeAmount: allowPartialPayment ? 0 : changeAmount,
       remarks,
       staffName: user?.name || 'Front Desk Staff',
       staffRole: user?.role || 'staff',
@@ -880,6 +958,8 @@ function QuickSalePOSContent() {
     setTipStaffName('');
     setRemarks('');
     setCashTendered(0);
+    setAllowPartialPayment(false);
+    setClientBalanceInfo({ totalBalance: 0, invoices: [] });
     const initialMap: Record<string, number> = {};
     paymentModes.forEach((pm) => {
       initialMap[pm.name] = 0;
@@ -1231,6 +1311,55 @@ function QuickSalePOSContent() {
                 )}
               </div>
             </div>
+
+            {/* Outstanding Balance Payable Alert (Change 2: visible before billing starts) */}
+            {(isLoadingBalance || clientBalanceInfo.totalBalance > 0) && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div className="flex items-start space-x-2.5">
+                  <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-sm font-black text-rose-950">
+                      {isLoadingBalance
+                        ? 'Checking client balance...'
+                        : `Outstanding Balance: ₹${clientBalanceInfo.totalBalance.toLocaleString('en-IN', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}`}
+                    </div>
+                    {!isLoadingBalance && clientBalanceInfo.invoices.length > 0 && (
+                      <div className="text-xs text-rose-800 mt-0.5">
+                        Due on {clientBalanceInfo.invoices.length}{' '}
+                        {clientBalanceInfo.invoices.length === 1 ? 'bill' : 'bills'}:{' '}
+                        {clientBalanceInfo.invoices
+                          .map((inv) => `${inv.invoiceNo} (₹${inv.outstanding.toLocaleString('en-IN')})`)
+                          .join(', ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {!isLoadingBalance && clientBalanceInfo.totalBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nowLocal = new Date();
+                      const pad = (n: number) => n.toString().padStart(2, '0');
+                      const dtLocal = `${nowLocal.getFullYear()}-${pad(nowLocal.getMonth() + 1)}-${pad(
+                        nowLocal.getDate()
+                      )}T${pad(nowLocal.getHours())}:${pad(nowLocal.getMinutes())}`;
+                      setCollectAmount(String(clientBalanceInfo.totalBalance));
+                      setCollectMode(paymentModes[0]?.name || 'Cash');
+                      setCollectDateTime(dtLocal);
+                      setCollectNotes('');
+                      setCollectError('');
+                      setShowCollectBalanceModal(true);
+                    }}
+                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-xs whitespace-nowrap cursor-pointer"
+                  >
+                    Collect Balance
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Inline Add Client Form (FR-22) */}
             {showInlineAddClient && (
@@ -1601,15 +1730,34 @@ function QuickSalePOSContent() {
             </div>
           </div>
 
-          {/* 4. Split Payment Mode (FR-46) */}
+          {/* 4. Split Payment Mode (FR-46 + Change 2 Partial Payment) */}
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-3.5">
-            <div className="flex items-center justify-between text-sm font-black text-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-black text-slate-900">
               <span>4. Mode of Payment (Split Allowed across modes)</span>
-              <div className="flex items-center space-x-2">
-                <span className={`text-xs font-bold ${Math.abs(balanceRemaining) < 0.01 ? 'text-emerald-700' : 'text-amber-800'}`}>
-                  {Math.abs(balanceRemaining) < 0.01 ? '✓ Balanced' : `Balance Remaining: ₹${balanceRemaining.toFixed(2)}`}
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center space-x-1.5 text-xs font-bold text-slate-700 cursor-pointer select-none bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={allowPartialPayment}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAllowPartialPayment(next);
+                      if (!next && payableAmount > 0) {
+                        setExactPaymentMode('Cash');
+                      }
+                    }}
+                    className="h-3.5 w-3.5 text-rose-600 rounded border-slate-300"
+                  />
+                  <span>Partial / Balance Due</span>
+                </label>
+                <span className={`text-xs font-bold ${Math.abs(balanceRemaining) < 0.01 ? 'text-emerald-700' : allowPartialPayment ? 'text-rose-700' : 'text-amber-800'}`}>
+                  {Math.abs(balanceRemaining) < 0.01
+                    ? '✓ Balanced'
+                    : allowPartialPayment
+                      ? `Balance Due: ₹${Math.max(0, balanceRemaining).toFixed(2)}`
+                      : `Balance Remaining: ₹${balanceRemaining.toFixed(2)}`}
                 </span>
-                {Math.abs(balanceRemaining) >= 0.01 && (
+                {!allowPartialPayment && Math.abs(balanceRemaining) >= 0.01 && (
                   <button
                     type="button"
                     onClick={handleAutoBalance}
@@ -1782,6 +1930,13 @@ function QuickSalePOSContent() {
                 <span className="text-emerald-700 text-2xl font-black">₹{payableAmount.toFixed(2)}</span>
               </div>
 
+              {allowPartialPayment && balanceRemaining > 0.01 && (
+                <div className="flex justify-between items-center text-sm font-bold text-rose-700 pt-1">
+                  <span>Balance Due After Payment</span>
+                  <span>₹{balanceRemaining.toFixed(2)}</span>
+                </div>
+              )}
+
               {(effectiveCashApplied > 0 || cashRaw > 0) && (
                 <div className="flex justify-between text-sm text-slate-600 pt-1 font-medium">
                   <span>Cash Change to Return</span>
@@ -1818,6 +1973,187 @@ function QuickSalePOSContent() {
           </div>
         </div>
       </div>
+
+      {/* Collect Outstanding Balance Modal (Change 2) */}
+      {showCollectBalanceModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (isCollectingBalance) return;
+              const numAmt = round2(Number(collectAmount) || 0);
+              if (numAmt <= 0) {
+                setCollectError('Enter a payment amount greater than ₹0.');
+                return;
+              }
+              if (numAmt > clientBalanceInfo.totalBalance + 0.01) {
+                setCollectError(
+                  `Amount cannot exceed outstanding balance (₹${clientBalanceInfo.totalBalance.toLocaleString('en-IN')}).`
+                );
+                return;
+              }
+              setCollectError('');
+              setIsCollectingBalance(true);
+              try {
+                const dt = collectDateTime ? new Date(collectDateTime) : new Date();
+                const datePart = collectDateTime
+                  ? collectDateTime.split('T')[0]
+                  : new Date().toISOString().split('T')[0];
+                const res = await fetch('/api/balances', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    storeId: selectedStore,
+                    customerId: selectedCustomer?.customerId,
+                    customerName:
+                      selectedCustomer?.name || clientBalanceInfo.invoices[0]?.customerName || 'Client',
+                    customerMobile:
+                      selectedCustomer?.mobile ||
+                      searchMobile ||
+                      clientBalanceInfo.invoices[0]?.customerMobile ||
+                      '',
+                    amount: numAmt,
+                    paymentMode: collectMode,
+                    date: datePart,
+                    paidAt: isNaN(dt.getTime()) ? new Date().toISOString() : dt.toISOString(),
+                    collectedBy: user?.name || 'Staff',
+                    collectedByRole: user?.role || 'staff',
+                    notes: collectNotes,
+                  }),
+                });
+                const json = await res.json();
+                if (json.success) {
+                  alert(json.message || 'Balance collected successfully.');
+                  setShowCollectBalanceModal(false);
+                  loadClientBalance(selectedCustomer, searchMobile);
+                  if (selectedCustomer) loadCustomerActivity(selectedCustomer);
+                  refreshInvoices();
+                } else {
+                  setCollectError(json.message || 'Failed to collect balance.');
+                }
+              } catch {
+                setCollectError('Network error collecting balance.');
+              } finally {
+                setIsCollectingBalance(false);
+              }
+            }}
+            className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-black text-slate-900 text-base">Collect Client Balance</h3>
+                <p className="text-xs text-slate-500">
+                  {selectedCustomer?.name || clientBalanceInfo.invoices[0]?.customerName || 'Client'} • Outstanding:{' '}
+                  <strong className="text-rose-700">
+                    ₹{clientBalanceInfo.totalBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCollectBalanceModal(false)}
+                className="text-slate-400 hover:text-slate-700 p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Amount to Collect (₹) *</label>
+                <input
+                  type="number"
+                  step="any"
+                  min={0.01}
+                  max={clientBalanceInfo.totalBalance}
+                  value={collectAmount}
+                  onChange={(e) => {
+                    setCollectAmount(e.target.value);
+                    setCollectError('');
+                  }}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl font-black text-sm text-slate-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Payment Mode</label>
+                  <select
+                    value={collectMode}
+                    onChange={(e) => setCollectMode(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold bg-white"
+                  >
+                    {paymentModes.map((pm) => (
+                      <option key={pm.name} value={pm.name}>
+                        {pm.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Date &amp; Time</label>
+                  <input
+                    type="datetime-local"
+                    value={collectDateTime}
+                    onChange={(e) => setCollectDateTime(e.target.value)}
+                    className="w-full px-2.5 py-2 border border-slate-200 rounded-xl font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Notes (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="Balance collection note..."
+                  value={collectNotes}
+                  onChange={(e) => setCollectNotes(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-[11px] text-slate-600">
+                <div className="font-bold text-slate-700 mb-1">Settles oldest bills first (FIFO):</div>
+                {clientBalanceInfo.invoices.map((inv) => (
+                  <div key={inv.invoiceNo} className="flex justify-between">
+                    <span>
+                      {inv.invoiceNo} ({inv.date})
+                    </span>
+                    <span className="font-bold">₹{inv.outstanding.toLocaleString('en-IN')}</span>
+                  </div>
+                ))}
+                <div className="mt-1 pt-1 border-t border-slate-200 text-slate-500">
+                  Recorded by: <strong>{user?.name || 'Staff'}</strong>
+                </div>
+              </div>
+
+              {collectError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl font-bold">
+                  {collectError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end space-x-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowCollectBalanceModal(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl"
+              >
+                Cancel
+              </button>
+              <ButtonLoader
+                type="submit"
+                isLoading={isCollectingBalance}
+                loadingText="Recording..."
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl cursor-pointer"
+              >
+                Record Balance Payment
+              </ButtonLoader>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Catalog Modal (Add Service / Product / Package) */}
       {showCatalogModal && (

@@ -3,6 +3,30 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Computes unpaid balance for a sale.
+ * Legacy Paid invoices without a balanceAmount field count as zero balance.
+ */
+export function getInvoiceBalance(inv: {
+  status?: string;
+  isDeleted?: boolean;
+  payableAmount?: number;
+  grandTotal?: number;
+  paidAmount?: number;
+  balanceAmount?: number | null;
+}): number {
+  if (!inv || inv.isDeleted || inv.status === 'Cancelled') return 0;
+  if (inv.balanceAmount !== undefined && inv.balanceAmount !== null) {
+    return round2(Math.max(0, Number(inv.balanceAmount) || 0));
+  }
+  if (inv.status === 'Unpaid') {
+    const total = Number(inv.payableAmount ?? inv.grandTotal ?? 0);
+    const paid = Number(inv.paidAmount ?? 0);
+    return round2(Math.max(0, total - paid));
+  }
+  return 0;
+}
+
 export interface LineDiscountInput {
   type?: string;
   isFromPackage?: boolean;

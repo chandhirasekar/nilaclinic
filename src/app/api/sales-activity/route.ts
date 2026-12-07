@@ -32,11 +32,18 @@ export async function GET(req: Request) {
       effectiveStore = session.assignedStoreIds?.[0] || 'NILA-TH';
     }
 
-    const sales = await clinicService.getSalesActivity({
-      storeCode: effectiveStore,
-      fromDate,
-      toDate,
-    });
+    const [sales, balanceSummary] = await Promise.all([
+      clinicService.getSalesActivity({
+        storeCode: effectiveStore,
+        fromDate,
+        toDate,
+      }),
+      clinicService.getSalesActivityBalanceSummary({
+        storeCode: effectiveStore,
+        fromDate,
+        toDate,
+      }),
+    ]);
 
     const normalized = sales.map((inv: any) => {
       const netTotal = round2(Number(inv.payableAmount ?? inv.grandTotal ?? 0));
@@ -80,6 +87,7 @@ export async function GET(req: Request) {
       success: true,
       data: normalized,
       totals,
+      balanceSummary,
       fromDate,
       toDate,
     });

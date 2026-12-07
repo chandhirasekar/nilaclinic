@@ -13,7 +13,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { useClinic } from '@/context/ClinicContext';
-import { IInvoice, IQuickSaleItem } from '@/types';
+import { IInvoice, IQuickSaleItem, IBalancePayment } from '@/types';
 import { calculateLineItem, round2 } from '@/lib/billingCalculations';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
@@ -44,6 +44,17 @@ export default function SalesActivityPage() {
     netTotal: 0,
     paidAmount: 0,
     balanceAmount: 0,
+  });
+  const [balanceSummary, setBalanceSummary] = useState<{
+    totalOutstandingBalance: number;
+    balanceCollectedInRange: number;
+    owingClients: Array<{ customerId?: string; name: string; mobile: string; balance: number }>;
+    balancePaymentsInRange: IBalancePayment[];
+  }>({
+    totalOutstandingBalance: 0,
+    balanceCollectedInRange: 0,
+    owingClients: [],
+    balancePaymentsInRange: [],
   });
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -93,6 +104,14 @@ export default function SalesActivityPage() {
             netTotal: 0,
             paidAmount: 0,
             balanceAmount: 0,
+          }
+        );
+        setBalanceSummary(
+          json.balanceSummary || {
+            totalOutstandingBalance: 0,
+            balanceCollectedInRange: 0,
+            owingClients: [],
+            balancePaymentsInRange: [],
           }
         );
       } else {
@@ -334,6 +353,57 @@ export default function SalesActivityPage() {
         </div>
       )}
 
+      {/* Balance Payable Summary (Change 2: above the report) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200">
+            <div className="text-xs font-bold text-rose-700 uppercase tracking-wider">Total Outstanding Balance</div>
+            <div className="text-xl font-black text-rose-900 mt-1">
+              {formatINR(balanceSummary.totalOutstandingBalance)}
+            </div>
+            <div className="text-[11px] text-rose-700 mt-0.5">
+              {balanceSummary.owingClients.length}{' '}
+              {balanceSummary.owingClients.length === 1 ? 'client owes' : 'clients owe'} money
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
+            <div className="text-xs font-bold text-emerald-700 uppercase tracking-wider">
+              Balance Collected ({fromDate === toDate ? fromDate : `${fromDate} – ${toDate}`})
+            </div>
+            <div className="text-xl font-black text-emerald-900 mt-1">
+              {formatINR(balanceSummary.balanceCollectedInRange)}
+            </div>
+            <div className="text-[11px] text-emerald-700 mt-0.5">
+              {balanceSummary.balancePaymentsInRange.length}{' '}
+              {balanceSummary.balancePaymentsInRange.length === 1 ? 'collection' : 'collections'} in selected dates
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div className="text-xs font-bold text-slate-600 uppercase tracking-wider">Clients Who Owe Money</div>
+            {balanceSummary.owingClients.length === 0 ? (
+              <div className="text-xs text-slate-400 mt-2">No clients have an unpaid balance.</div>
+            ) : (
+              <div className="mt-1.5 max-h-28 overflow-y-auto space-y-1 pr-1">
+                {balanceSummary.owingClients.map((c, idx) => (
+                  <div
+                    key={`${c.customerId || c.mobile}-${idx}`}
+                    className="flex items-center justify-between text-xs bg-white px-2.5 py-1 rounded-lg border border-slate-200"
+                  >
+                    <div className="truncate pr-2">
+                      <span className="font-bold text-slate-900">{c.name}</span>
+                      <span className="text-slate-500 ml-1.5 font-mono">{c.mobile}</span>
+                    </div>
+                    <span className="font-black text-rose-700 shrink-0">{formatINR(c.balance)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Sales Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
@@ -492,6 +562,59 @@ export default function SalesActivityPage() {
           </table>
         </div>
       </div>
+
+      {/* Balance Payments Received Entries (Change 2) */}
+      {balanceSummary.balancePaymentsInRange.length > 0 && (
+        <div className="bg-white rounded-2xl border border-emerald-200 shadow-xs overflow-hidden">
+          <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between">
+            <h2 className="text-sm font-black text-emerald-950">
+              Balance Payments Received ({balanceSummary.balancePaymentsInRange.length})
+            </h2>
+            <span className="text-xs font-bold text-emerald-800">
+              Total Collected: {formatINR(balanceSummary.balanceCollectedInRange)}
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {balanceSummary.balancePaymentsInRange.map((bp) => {
+              const displayDate = bp.paidAt
+                ? new Date(bp.paidAt).toLocaleString('en-IN', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : bp.date;
+              return (
+                <div
+                  key={bp._id || bp.receiptNo}
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs hover:bg-emerald-50/40"
+                >
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      Balance received {formatINR(bp.amount)} from {bp.customerName} on {bp.date}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Receipt: <span className="font-mono font-semibold text-slate-700">{bp.receiptNo}</span> • Mobile:{' '}
+                      {bp.customerMobile || '-'} • Mode: <strong>{bp.paymentMode}</strong> • Collected by:{' '}
+                      {bp.collectedBy} ({displayDate}) • Branch: {branchLabel(bp.storeId)}
+                    </div>
+                    {bp.allocations && bp.allocations.length > 0 && (
+                      <div className="text-[11px] text-emerald-700 mt-0.5 font-medium">
+                        Settled against:{' '}
+                        {bp.allocations
+                          .map((a) => `${a.invoiceNo} (${formatINR(a.amountSettled)}, bal left ${formatINR(a.newBalance)})`)
+                          .join(', ')}
+                      </div>
+                    )}
+                  </div>
+                  <div className="font-black text-emerald-700 text-sm shrink-0">+{formatINR(bp.amount)}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Admin Edit Modal */}
       {isAdmin && editingSale && (

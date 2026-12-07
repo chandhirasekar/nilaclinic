@@ -56,6 +56,7 @@ const InvoiceSchema: Schema = new Schema({
   payableAmount: { type: Number, default: 0 },
   payments: { type: [PaymentSplitSchema], default: [] },
   paidAmount: { type: Number, default: 0 },
+  balanceAmount: { type: Number, default: 0 },
   changeAmount: { type: Number, default: 0 },
   paymentMethod: { type: String, default: 'Cash' },
   remarks: { type: String, default: '' },
