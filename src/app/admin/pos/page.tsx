@@ -162,6 +162,7 @@ function QuickSalePOSContent() {
   const [showBillActivityModal, setShowBillActivityModal] = useState(false);
   const [selectedActivityBill, setSelectedActivityBill] = useState<IInvoice | null>(null);
   const prefilledAppointmentKeyRef = React.useRef<string | null>(null);
+  const isPaymentAutoSyncedRef = React.useRef<boolean>(true);
 
   // Resolve prescribed products from structured visit metadata or prescriptionText against live product catalog
   const resolveVisitPrescribedProducts = (visit: any, catalogProducts: IProduct[]) => {
@@ -280,6 +281,7 @@ function QuickSalePOSContent() {
             if (inv.visitId) setSelectedVisitId(inv.visitId);
             const billTotal = inv.payableAmount || inv.grandTotal || 0;
             if (billTotal > 0) {
+              isPaymentAutoSyncedRef.current = true;
               setPayments({ Cash: billTotal });
               setCashTendered(billTotal);
             }
@@ -746,10 +748,11 @@ function QuickSalePOSContent() {
   const totalPaidAcrossModes = nonCashTotal + effectiveCashApplied;
   const balanceRemaining = payableAmount - totalPaidAcrossModes;
 
-  // Auto-sync single payment mode when payableAmount changes (unless Partial Payment is enabled)
+  // Auto-sync single payment mode when payableAmount changes (unless Partial Payment is enabled or user manually edited payment inputs)
   useEffect(() => {
     if (allowPartialPayment) return;
     if (payableAmount <= 0) {
+      isPaymentAutoSyncedRef.current = true;
       setPayments((prev) => {
         const zeroed: Record<string, number> = {};
         Object.keys(prev).forEach((k) => {
@@ -759,6 +762,7 @@ function QuickSalePOSContent() {
       });
       return;
     }
+    if (!isPaymentAutoSyncedRef.current) return;
     setPayments((prev) => {
       const activeEntries = Object.entries(prev).filter(([_, amt]) => Number(amt) > 0);
       if (activeEntries.length <= 1) {
@@ -787,6 +791,7 @@ function QuickSalePOSContent() {
 
   // Set single payment mode helper
   const setExactPaymentMode = (modeName: string) => {
+    isPaymentAutoSyncedRef.current = true;
     const newPayments: Record<string, number> = {};
     paymentModes.forEach((pm) => {
       newPayments[pm.name] = pm.name === modeName ? payableAmount : 0;
@@ -803,6 +808,9 @@ function QuickSalePOSContent() {
   const handleAutoBalance = () => {
     const activeEntries = Object.entries(payments).filter(([_, amt]) => Number(amt) > 0);
     const primaryMode = activeEntries[0]?.[0] || 'Cash';
+    if (activeEntries.length <= 1) {
+      isPaymentAutoSyncedRef.current = true;
+    }
     setPayments((prev) => ({
       ...prev,
       [primaryMode]: Math.max(0, (Number(prev[primaryMode]) || 0) + balanceRemaining),
@@ -829,7 +837,6 @@ function QuickSalePOSContent() {
     }
 
     let finalPayments = { ...payments };
-    const nonZeroModes = Object.entries(finalPayments).filter(([_, amt]) => Number(amt) > 0);
 
     if (invalidRowDiscount || invalidBillDiscount) {
       const firstRowErr = rowErrors.find(Boolean);
@@ -854,25 +861,24 @@ function QuickSalePOSContent() {
         alert('Please select a customer or enter a mobile number when leaving a balance due.');
         return;
       }
-    } else if (nonZeroModes.length <= 1) {
-      // If only one payment mode is used (or none), auto-balance to payableAmount to eliminate discrepancy
-      const mode = nonZeroModes[0]?.[0] || 'Cash';
-      const enteredAmt = Number(nonZeroModes[0]?.[1] || 0);
-      if (mode === 'Cash' && enteredAmt > payableAmount) {
-        setCashTendered(enteredAmt);
-      }
-      finalPayments = {
-        [mode]: payableAmount,
-      };
-      setPayments(finalPayments);
     } else {
-      // Split payments: if cash was overpaid, cap cash applied to remaining balance needed
-      if (isCashOverpaid && nonCashTotal < payableAmount) {
+      // Full payment: if cash was overpaid, cap cash applied to remaining balance needed
+      if (isCashOverpaid && nonCashTotal <= payableAmount) {
+        if (cashRaw > payableAmount && nonCashTotal === 0) {
+          setCashTendered(cashRaw);
+        }
         finalPayments['Cash'] = cashNeeded;
       }
-      const splitTotal = Object.values(finalPayments).reduce((sum, v) => sum + (Number(v) || 0), 0);
+      const splitTotal = round2(
+        Object.values(finalPayments).reduce((sum, v) => sum + (Number(v) || 0), 0)
+      );
       if (Math.abs(splitTotal - payableAmount) > 0.5) {
-        alert(`Split payments total (₹${splitTotal.toFixed(2)}) must equal payable amount (₹${payableAmount.toFixed(2)}). Balance remaining: ₹${(payableAmount - splitTotal).toFixed(2)}. Click Auto-Balance to adjust.`);
+        const diff = round2(payableAmount - splitTotal);
+        alert(
+          diff > 0
+            ? `Payment total (₹${splitTotal.toFixed(2)}) is less than payable amount (₹${payableAmount.toFixed(2)}). Remaining balance: ₹${diff.toFixed(2)}. Enable "Partial / Balance Due" or click Auto-Balance to adjust.`
+            : `Payment total (₹${splitTotal.toFixed(2)}) exceeds payable amount (₹${payableAmount.toFixed(2)}) by ₹${Math.abs(diff).toFixed(2)}. Please adjust the payment amount.`
+        );
         return;
       }
     }
@@ -972,6 +978,7 @@ function QuickSalePOSContent() {
     setRemarks('');
     setCashTendered(0);
     setAllowPartialPayment(false);
+    isPaymentAutoSyncedRef.current = true;
     setClientBalanceInfo({ totalBalance: 0, invoices: [] });
     const initialMap: Record<string, number> = {};
     paymentModes.forEach((pm) => {
@@ -1222,6 +1229,7 @@ function QuickSalePOSContent() {
                                 setDiscountValue(0);
                                 setTipAmount(0);
                                 setCashTendered(0);
+                                isPaymentAutoSyncedRef.current = true;
                                 const resetPayments: Record<string, number> = {};
                                 paymentModes.forEach((pm) => {
                                   resetPayments[pm.name] = 0;
@@ -1811,13 +1819,15 @@ function QuickSalePOSContent() {
                     placeholder="0"
                     value={payments[pm.name] || ''}
                     onChange={(e) => {
-                      const val = Number(e.target.value);
+                      const raw = e.target.value;
+                      const val = raw === '' ? 0 : Number(raw);
+                      isPaymentAutoSyncedRef.current = false;
                       setPayments({
                         ...payments,
-                        [pm.name]: val,
+                        [pm.name]: isNaN(val) ? 0 : Math.max(0, val),
                       });
                       if (pm.name === 'Cash') {
-                        setCashTendered(val);
+                        setCashTendered(isNaN(val) ? 0 : Math.max(0, val));
                       }
                     }}
                     className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-black text-sm text-slate-900"

@@ -203,20 +203,48 @@ export async function POST(req: Request) {
           },
         ];
       }
-    } else if (!finalPayments || finalPayments.length <= 1) {
-      const mode = finalPayments?.[0]?.mode || paymentMethod || 'Cash';
-      const origAmt = Number(finalPayments?.[0]?.amount) || targetPayable;
-      if (mode.toLowerCase() === 'cash' && origAmt > targetPayable) {
-        finalChangeAmount = origAmt - targetPayable;
+    } else if (!finalPayments || finalPayments.length === 0) {
+      if (targetPayable > 0.5) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `Total payment modes sum (₹0) must equal the payable amount (₹${targetPayable}).`,
+          },
+          { status: 400 }
+        );
       }
-      finalPayments = targetPayable > 0
-        ? [{
-            mode,
-            amount: targetPayable,
-            type: finalPayments?.[0]?.type || (mode.toLowerCase() === 'cash' ? 'cash' : 'non-cash'),
-          }]
-        : [];
-      finalPaidAmount = targetPayable;
+      finalPayments = [];
+      finalPaidAmount = 0;
+    } else if (finalPayments.length === 1) {
+      const mode = finalPayments[0]?.mode || paymentMethod || 'Cash';
+      const origAmt = Number(finalPayments[0]?.amount) || 0;
+      const isCash = mode.toLowerCase() === 'cash';
+      if (isCash && origAmt >= targetPayable - 0.5) {
+        if (origAmt > targetPayable) {
+          finalChangeAmount = round2(origAmt - targetPayable);
+        }
+        finalPayments =
+          targetPayable > 0
+            ? [
+                {
+                  mode,
+                  amount: targetPayable,
+                  type: finalPayments[0]?.type || 'cash',
+                },
+              ]
+            : [];
+        finalPaidAmount = targetPayable;
+      } else if (Math.abs(origAmt - targetPayable) > 0.5) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `Total payment modes sum (₹${origAmt}) must equal the payable amount (₹${targetPayable}).`,
+          },
+          { status: 400 }
+        );
+      } else {
+        finalPaidAmount = targetPayable;
+      }
     } else {
       const totalPayments = finalPayments.reduce((acc: number, p: any) => acc + (Number(p.amount) || 0), 0);
       if (Math.abs(totalPayments - targetPayable) > 0.5) {
