@@ -179,6 +179,14 @@ export default function SalesActivityPage() {
     if (field === 'discountPercent') current.discountInputMode = 'percent';
     if (field === 'discountAmount') current.discountInputMode = 'amount';
 
+    if (field === 'quantity' && (value === '' || Number(value) === 0)) {
+      current.quantity = 0;
+      current.total = 0;
+      updated[idx] = current;
+      setEditItems(updated);
+      return;
+    }
+
     const calc = calculateLineItem(current, 100);
     current.quantity = calc.quantity;
     current.price = calc.price;
@@ -209,11 +217,23 @@ export default function SalesActivityPage() {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSale || !isAdmin || isSavingEdit) return;
+    if (editItems.some((it) => (Number(it.quantity) || 0) < 1)) {
+      alert('All line items must have a minimum quantity of 1.');
+      return;
+    }
     const firstErr = editRowErrors.find(Boolean);
     if (firstErr) {
       alert(firstErr);
       return;
     }
+
+    const sanitizedEditItems = editItems.map((it) => ({
+      ...it,
+      quantity: Math.max(1, Number(it.quantity) || 1),
+      price: Math.max(0, Number(it.price) || 0),
+      discountPercent: Math.max(0, Number(it.discountPercent) || 0),
+      discountAmount: Math.max(0, Number(it.discountAmount) || 0),
+    }));
 
     setIsSavingEdit(true);
     try {
@@ -222,7 +242,7 @@ export default function SalesActivityPage() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          items: editItems,
+          items: sanitizedEditItems,
           billDiscountType: editBillDiscountType,
           billDiscountValue: editBillDiscountValue,
           paidAmount: editPaidAmount,
@@ -689,8 +709,15 @@ export default function SalesActivityPage() {
                         <input
                           type="number"
                           min={1}
-                          value={it.quantity}
-                          onChange={(e) => updateEditRow(idx, 'quantity', Math.max(1, parseInt(e.target.value) || 1))}
+                          placeholder="1"
+                          value={it.quantity === 0 || it.quantity === undefined ? '' : it.quantity}
+                          onChange={(e) =>
+                            updateEditRow(
+                              idx,
+                              'quantity',
+                              e.target.value === '' ? '' : Math.max(0, parseInt(e.target.value, 10) || 0)
+                            )
+                          }
                           className="w-16 text-center border border-slate-200 rounded-lg py-1 font-bold"
                         />
                       </td>
@@ -699,9 +726,16 @@ export default function SalesActivityPage() {
                           type="number"
                           min={0}
                           step="any"
+                          placeholder="0"
                           disabled={Boolean(it.isFromPackage)}
-                          value={it.price}
-                          onChange={(e) => updateEditRow(idx, 'price', Math.max(0, Number(e.target.value) || 0))}
+                          value={it.price === 0 || it.price === undefined ? '' : it.price}
+                          onChange={(e) =>
+                            updateEditRow(
+                              idx,
+                              'price',
+                              e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0)
+                            )
+                          }
                           className="w-24 text-right border border-slate-200 rounded-lg py-1 px-2 font-bold"
                         />
                       </td>
@@ -766,8 +800,13 @@ export default function SalesActivityPage() {
                       type="number"
                       min={0}
                       step="any"
-                      value={editBillDiscountValue}
-                      onChange={(e) => setEditBillDiscountValue(Math.max(0, Number(e.target.value) || 0))}
+                      placeholder="0"
+                      value={editBillDiscountValue === 0 ? '' : editBillDiscountValue}
+                      onChange={(e) =>
+                        setEditBillDiscountValue(
+                          e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0)
+                        )
+                      }
                       className="w-full border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white font-bold"
                     />
                   </div>
@@ -779,8 +818,13 @@ export default function SalesActivityPage() {
                     type="number"
                     min={0}
                     step="any"
-                    value={editPaidAmount}
-                    onChange={(e) => setEditPaidAmount(Math.max(0, Number(e.target.value) || 0))}
+                    placeholder="0"
+                    value={editPaidAmount === 0 ? '' : editPaidAmount}
+                    onChange={(e) =>
+                      setEditPaidAmount(
+                        e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0)
+                      )
+                    }
                     className="w-full border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white font-bold"
                   />
                 </div>
