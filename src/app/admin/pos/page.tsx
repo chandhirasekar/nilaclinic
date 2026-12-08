@@ -163,6 +163,8 @@ function QuickSalePOSContent() {
   const [selectedActivityBill, setSelectedActivityBill] = useState<IInvoice | null>(null);
   const prefilledAppointmentKeyRef = React.useRef<string | null>(null);
   const isPaymentAutoSyncedRef = React.useRef<boolean>(true);
+  const balanceAbortRef = React.useRef<AbortController | null>(null);
+  const activityAbortRef = React.useRef<AbortController | null>(null);
 
   // Resolve prescribed products from structured visit metadata or prescriptionText against live product catalog
   const resolveVisitPrescribedProducts = (visit: any, catalogProducts: IProduct[]) => {
@@ -384,24 +386,34 @@ function QuickSalePOSContent() {
   }, [invoiceNoFromUrl, serviceNameFromUrl, amountFromUrl, staffNameFromUrl, services.length, staffList.length]);
 
   const loadCustomerActivity = (cust: ICustomer | null) => {
+    if (activityAbortRef.current) {
+      activityAbortRef.current.abort();
+      activityAbortRef.current = null;
+    }
     if (!cust) {
       setCustomerActivity(null);
       setSelectedActivityBill(null);
+      setIsLoadingActivity(false);
       return;
     }
     const cid = cust.customerId || (cust._id ? String(cust._id) : '');
     const mob = cust.mobile || (cust as any).phone || '';
     if (!cid && !mob) {
       setCustomerActivity(null);
+      setIsLoadingActivity(false);
       return;
     }
 
+    const controller = new AbortController();
+    activityAbortRef.current = controller;
     setIsLoadingActivity(true);
     fetch(
-      `/api/invoices?activity=true&customerId=${encodeURIComponent(cid)}&mobile=${encodeURIComponent(mob)}`
+      `/api/invoices?activity=true&customerId=${encodeURIComponent(cid)}&mobile=${encodeURIComponent(mob)}`,
+      { signal: controller.signal }
     )
       .then((res) => res.json())
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data.success && data.data) {
           setCustomerActivity(data.data);
           setSelectedActivityBill((data.data.invoices || [])[0] || null);
@@ -409,26 +421,38 @@ function QuickSalePOSContent() {
           setCustomerActivity(null);
         }
       })
-      .catch(() => setCustomerActivity(null))
-      .finally(() => setIsLoadingActivity(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') setCustomerActivity(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoadingActivity(false);
+      });
   };
 
   // Load client outstanding balance across branches (Change 2)
   const loadClientBalance = (cust?: ICustomer | null, rawMobile?: string) => {
+    if (balanceAbortRef.current) {
+      balanceAbortRef.current.abort();
+      balanceAbortRef.current = null;
+    }
     const cid = cust?.customerId || (cust?._id ? String(cust._id) : '');
     const mob = cust?.mobile || (cust as any)?.phone || rawMobile || '';
     const digits = mob.replace(/[^0-9]/g, '');
     if (!cid && digits.length < 5) {
       setClientBalanceInfo({ totalBalance: 0, invoices: [] });
+      setIsLoadingBalance(false);
       return;
     }
+    const controller = new AbortController();
+    balanceAbortRef.current = controller;
     setIsLoadingBalance(true);
     const params = new URLSearchParams();
     if (cid) params.set('customerId', cid);
     if (mob) params.set('mobile', mob);
-    fetch(`/api/balances?${params.toString()}`)
+    fetch(`/api/balances?${params.toString()}`, { signal: controller.signal })
       .then((res) => res.json())
       .then((json) => {
+        if (controller.signal.aborted) return;
         if (json.success && json.data) {
           setClientBalanceInfo({
             totalBalance: Number(json.data.totalBalance || 0),
@@ -438,8 +462,12 @@ function QuickSalePOSContent() {
           setClientBalanceInfo({ totalBalance: 0, invoices: [] });
         }
       })
-      .catch(() => setClientBalanceInfo({ totalBalance: 0, invoices: [] }))
-      .finally(() => setIsLoadingBalance(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') setClientBalanceInfo({ totalBalance: 0, invoices: [] });
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsLoadingBalance(false);
+      });
   };
 
   // Load customer packages & bill/visit activity & outstanding balance when selectedCustomer changes
@@ -476,13 +504,19 @@ function QuickSalePOSContent() {
   const debouncedMobileForBalance = useDebounce(searchMobile, 300);
   useEffect(() => {
     if (selectedCustomer) return;
-    const digits = debouncedMobileForBalance.replace(/[^0-9]/g, '');
-    if (digits.length >= 10) {
+    const liveDigits = searchMobile.replace(/[^0-9]/g, '');
+    const debouncedDigits = debouncedMobileForBalance.replace(/[^0-9]/g, '');
+    if (liveDigits.length >= 10 && debouncedDigits.length >= 10) {
       loadClientBalance(null, debouncedMobileForBalance);
     } else {
+      if (balanceAbortRef.current) {
+        balanceAbortRef.current.abort();
+        balanceAbortRef.current = null;
+      }
+      setIsLoadingBalance(false);
       setClientBalanceInfo({ totalBalance: 0, invoices: [] });
     }
-  }, [debouncedMobileForBalance, selectedCustomer]);
+  }, [debouncedMobileForBalance, searchMobile, selectedCustomer]);
 
   // 300ms Debounced mobile lookup (avoids firing API queries on every keystroke)
   const debouncedSearchMobile = useDebounce(searchMobile, 300);
@@ -979,6 +1013,16 @@ function QuickSalePOSContent() {
     setCashTendered(0);
     setAllowPartialPayment(false);
     isPaymentAutoSyncedRef.current = true;
+    if (balanceAbortRef.current) {
+      balanceAbortRef.current.abort();
+      balanceAbortRef.current = null;
+    }
+    if (activityAbortRef.current) {
+      activityAbortRef.current.abort();
+      activityAbortRef.current = null;
+    }
+    setIsLoadingBalance(false);
+    setIsLoadingActivity(false);
     setClientBalanceInfo({ totalBalance: 0, invoices: [] });
     const initialMap: Record<string, number> = {};
     paymentModes.forEach((pm) => {
@@ -1084,11 +1128,6 @@ function QuickSalePOSContent() {
                       <X className="w-3 h-3" />
                     </button>
                   </span>
-                  {customerActivity && customerActivity.unpaidTotal > 0 && (
-                    <span className="text-rose-700 font-bold bg-rose-50 px-2 py-0.5 rounded-md text-xs border border-rose-200">
-                      Unpaid - ₹{customerActivity.unpaidTotal.toLocaleString('en-IN')}
-                    </span>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1333,8 +1372,9 @@ function QuickSalePOSContent() {
               </div>
             </div>
 
-            {/* Outstanding Balance Payable Alert (Change 2: visible before billing starts) */}
-            {(isLoadingBalance || clientBalanceInfo.totalBalance > 0) && (
+            {/* Outstanding Balance Payable Alert (Change 2: visible before billing starts; hidden when empty) */}
+            {(selectedCustomer || searchMobile.replace(/[^0-9]/g, '').length >= 10) &&
+              (isLoadingBalance || clientBalanceInfo.totalBalance > 0) && (
               <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                 <div className="flex items-start space-x-2.5">
                   <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
@@ -1560,7 +1600,8 @@ function QuickSalePOSContent() {
                               max={maxAllowedDiscountPct}
                               step="any"
                               aria-label={`Disc % for ${it.name}`}
-                              value={it.discountPercent ?? 0}
+                              placeholder="0"
+                              value={it.discountPercent === 0 || it.discountPercent === undefined ? '' : it.discountPercent}
                               onChange={(e) => {
                                 const raw = e.target.value === '' ? '' : parseFloat(e.target.value);
                                 updateItemField(idx, 'discountPercent', raw === '' || isNaN(raw as number) ? '' : raw);
@@ -1584,7 +1625,7 @@ function QuickSalePOSContent() {
                                 step="any"
                                 aria-label={`Disc (₹) for ${it.name}`}
                                 placeholder="0"
-                                value={it.discountAmount ?? 0}
+                                value={it.discountAmount === 0 || it.discountAmount === undefined ? '' : it.discountAmount}
                                 onChange={(e) => {
                                   const raw = e.target.value === '' ? '' : parseFloat(e.target.value);
                                   updateItemField(idx, 'discountAmount', raw === '' || isNaN(raw as number) ? '' : raw);

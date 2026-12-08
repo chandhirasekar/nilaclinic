@@ -710,7 +710,8 @@ export default function SalesActivityPage() {
                           type="number"
                           step="any"
                           disabled={Boolean(it.isFromPackage)}
-                          value={it.discountPercent ?? 0}
+                          placeholder="0"
+                          value={it.discountPercent === 0 || it.discountPercent === undefined ? '' : it.discountPercent}
                           onChange={(e) =>
                             updateEditRow(
                               idx,
@@ -726,7 +727,8 @@ export default function SalesActivityPage() {
                           type="number"
                           step="any"
                           disabled={Boolean(it.isFromPackage)}
-                          value={it.discountAmount ?? 0}
+                          placeholder="0"
+                          value={it.discountAmount === 0 || it.discountAmount === undefined ? '' : it.discountAmount}
                           onChange={(e) =>
                             updateEditRow(
                               idx,
