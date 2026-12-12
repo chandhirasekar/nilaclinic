@@ -12,11 +12,11 @@ const fetcher = async (url: string) => {
   return json.data;
 };
 
-// SWR Cache configuration: Stale-While-Revalidate with 2-minute deduplication
+// SWR Cache configuration: keep cached data for instant UI while revalidating stale masters
 const swrConfig = {
-  revalidateOnFocus: false,
-  revalidateIfStale: false,
-  dedupingInterval: 120000, // 2 minutes in-memory cache
+  revalidateOnFocus: true,
+  revalidateIfStale: true,
+  dedupingInterval: 2000,
   keepPreviousData: true,
 };
 

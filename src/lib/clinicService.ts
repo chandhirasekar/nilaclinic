@@ -1690,6 +1690,115 @@ class ClinicService {
     return true;
   }
 
+  private async getMasterCatalogPaginated<T extends { _id?: any; category?: string; availableStores?: string[]; isActive?: boolean }>(
+    model: any,
+    fallbackList: T[],
+    selectFields: string,
+    searchFields: string[],
+    options: { storeCode?: string; search?: string; category?: string; page?: number; limit?: number }
+  ): Promise<{ items: T[]; total: number; totalAll: number; categories: string[]; hasMore: boolean }> {
+    const limit = Math.min(Math.max(1, options.limit ?? 20), 100);
+    const page = Math.max(1, options.page ?? 1);
+    const skip = (page - 1) * limit;
+    const storeCode = options.storeCode;
+    const trimmedSearch = (options.search || '').trim();
+    const category = (options.category || '').trim();
+
+    try {
+      const db = await connectToDatabase();
+      if (db) {
+        const storeQuery: any = { isActive: true };
+        if (storeCode && storeCode !== 'ALL') {
+          storeQuery.availableStores = { $in: ['ALL', storeCode.toUpperCase()] };
+        }
+
+        const filterQuery: any = { ...storeQuery };
+        if (category && category.toLowerCase() !== 'all') {
+          const escapedCat = category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          filterQuery.category = { $regex: `^${escapedCat}$`, $options: 'i' };
+        }
+        if (trimmedSearch) {
+          const escaped = trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          filterQuery.$or = searchFields.map((field) => ({
+            [field]: { $regex: escaped, $options: 'i' },
+          }));
+        }
+
+        const [docs, total, totalAll, rawCategories] = await Promise.all([
+          model
+            .find(filterQuery)
+            .select(selectFields)
+            .sort({ category: 1, name: 1 })
+            .skip(skip)
+            .limit(limit)
+            .lean(),
+          model.countDocuments(filterQuery),
+          model.countDocuments(storeQuery),
+          model.distinct('category', storeQuery),
+        ]);
+
+        const items = (docs || []).map((d: any) => ({ ...d, _id: d._id?.toString() }));
+        const categories = ((rawCategories || []) as string[])
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b));
+
+        return {
+          items,
+          total,
+          totalAll,
+          categories,
+          hasMore: skip + items.length < total,
+        };
+      }
+    } catch (e) {
+      console.error('Error in getMasterCatalogPaginated:', e);
+    }
+
+    const storeFiltered = fallbackList.filter((item) => {
+      if (item.isActive === false) return false;
+      if (!storeCode || storeCode === 'ALL') return true;
+      return item.availableStores?.includes('ALL') || item.availableStores?.includes(storeCode.toUpperCase());
+    });
+
+    const categories = Array.from(new Set(storeFiltered.map((i) => i.category).filter(Boolean) as string[]))
+      .sort((a, b) => a.localeCompare(b));
+
+    const filtered = storeFiltered.filter((item: any) => {
+      const matchesCat =
+        !category ||
+        category.toLowerCase() === 'all' ||
+        String(item.category || '').toLowerCase() === category.toLowerCase();
+      if (!matchesCat) return false;
+      if (!trimmedSearch) return true;
+      const q = trimmedSearch.toLowerCase();
+      return searchFields.some((f) => String(item[f] || '').toLowerCase().includes(q));
+    });
+
+    const sorted = [...filtered].sort((a: any, b: any) => {
+      const catCmp = String(a.category || '').localeCompare(String(b.category || ''));
+      return catCmp !== 0 ? catCmp : String(a.name || '').localeCompare(String(b.name || ''));
+    });
+    const items = sorted.slice(skip, skip + limit);
+
+    return {
+      items,
+      total: sorted.length,
+      totalAll: storeFiltered.length,
+      categories,
+      hasMore: skip + items.length < sorted.length,
+    };
+  }
+
+  async getServicesPaginated(options: { storeCode?: string; search?: string; category?: string; page?: number; limit?: number }) {
+    return this.getMasterCatalogPaginated<IService>(
+      Service as any,
+      this.services,
+      'name category duration price gstPercent availableStores description isActive image isFavorite',
+      ['name', 'description', 'category'],
+      options
+    );
+  }
+
   // ================= SERVICES & PRODUCTS MASTERS (M2) =================
   async getServices(storeCode?: string): Promise<IService[]> {
     try {
@@ -1721,9 +1830,9 @@ class ClinicService {
       _id: `svc-${Date.now()}`,
       name: data.name || 'Treatment',
       category: data.category || 'Skin Care',
-      duration: data.duration || 30,
-      price: data.price || 1000,
-      gstPercent: data.gstPercent || 18,
+      duration: data.duration ?? 30,
+      price: data.price ?? 1000,
+      gstPercent: data.gstPercent ?? 18,
       availableStores: data.availableStores || ['ALL'],
       description: data.description || '',
       image: data.image || '',
@@ -1829,6 +1938,16 @@ class ClinicService {
       await deleteFromR2(oldImageUrl).catch((err) => console.warn('Failed to delete service R2 image:', err));
     }
     return deleted;
+  }
+
+  async getProductsPaginated(options: { storeCode?: string; search?: string; category?: string; page?: number; limit?: number }) {
+    return this.getMasterCatalogPaginated<IProduct>(
+      Product as any,
+      this.products,
+      'name category sku volume unit costPrice price gstPercent stockQuantity minLevel internalUse hsnCode availableStores isActive',
+      ['name', 'sku', 'category'],
+      options
+    );
   }
 
   async getProducts(storeCode?: string): Promise<IProduct[]> {

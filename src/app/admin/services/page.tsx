@@ -1,29 +1,85 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useSWRConfig } from 'swr';
 import { Plus, Search, Clock, Sparkles, Package, Tag, Building2, CheckCircle2, Edit2, X, Filter, Upload, Image as ImageIcon, Star, Trash2 } from 'lucide-react';
 import { IService, IProduct } from '@/types';
 import { useClinic } from '@/context/ClinicContext';
-import { useInfiniteSlice } from '@/hooks/useInfiniteScroll';
+import { useDebounce } from '@/hooks/useDebounce';
 import InfiniteScrollSentinel from '@/components/ui/InfiniteScrollSentinel';
 import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
+const PAGE_SIZE = 20;
+
+const toEditableNumber = (val?: number | string | null): number | '' => {
+  if (val === undefined || val === null || val === '') return '';
+  const num = Number(val);
+  return Number.isNaN(num) || num === 0 ? '' : num;
+};
+
+const parseNumericInput = (raw: string): number | '' => {
+  if (raw === '') return '';
+  const num = Number(raw);
+  return Number.isNaN(num) ? '' : num;
+};
+
+type ServiceFormState = Omit<IService, 'duration' | 'price' | 'gstPercent'> & {
+  duration: number | '';
+  price: number | '';
+  gstPercent: number | '';
+};
+
+type ProductFormState = Omit<IProduct, 'costPrice' | 'price' | 'gstPercent' | 'volume' | 'stockQuantity'> & {
+  costPrice?: number | '';
+  price: number | '';
+  gstPercent?: number | '';
+  volume?: number | '';
+  stockQuantity?: number | '';
+};
+
 export default function ServicesAndProductsMasterPage() {
   const { stores, selectedStore } = useClinic();
+  const { mutate } = useSWRConfig();
   const [activeTab, setActiveTab] = useState<'services' | 'products'>('services');
   const [services, setServices] = useState<IService[]>([]);
   const [products, setProducts] = useState<IProduct[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingServices, setLoadingServices] = useState(true);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingMoreServices, setLoadingMoreServices] = useState(false);
+  const [loadingMoreProducts, setLoadingMoreProducts] = useState(false);
+  const [servicePage, setServicePage] = useState(1);
+  const [productPage, setProductPage] = useState(1);
+  const [hasMoreServices, setHasMoreServices] = useState(false);
+  const [hasMoreProducts, setHasMoreProducts] = useState(false);
+  const [totalServiceCount, setTotalServiceCount] = useState(0);
+  const [totalProductCount, setTotalProductCount] = useState(0);
+  const [totalServicesAll, setTotalServicesAll] = useState(0);
+  const [totalProductsAll, setTotalProductsAll] = useState(0);
+  const [rawServiceCategories, setRawServiceCategories] = useState<string[]>([]);
+  const [rawProductCategories, setRawProductCategories] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebounce(searchQuery, 300);
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadingServiceImage, setUploadingServiceImage] = useState(false);
   const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
   const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
+  const latestServiceReqRef = useRef(0);
+  const latestProductReqRef = useRef(0);
 
   // Service Modal State (Create)
   const [showServiceModal, setShowServiceModal] = useState(false);
-  const [newService, setNewService] = useState({
+  const [newService, setNewService] = useState<{
+    name: string;
+    category: string;
+    duration: number | '';
+    price: number | '';
+    gstPercent: number | '';
+    availableStores: string[];
+    description: string;
+    image: string;
+    isFavorite: boolean;
+  }>({
     name: '',
     category: 'Skin Care',
     duration: 30,
@@ -37,11 +93,18 @@ export default function ServicesAndProductsMasterPage() {
 
   // Service Modal State (Edit)
   const [showEditServiceModal, setShowEditServiceModal] = useState(false);
-  const [editingService, setEditingService] = useState<IService | null>(null);
+  const [editingService, setEditingService] = useState<ServiceFormState | null>(null);
 
   // Product Modal State (Create)
   const [showProductModal, setShowProductModal] = useState(false);
-  const [newProduct, setNewProduct] = useState({
+  const [newProduct, setNewProduct] = useState<{
+    name: string;
+    category: string;
+    sku: string;
+    price: number | '';
+    gstPercent: number | '';
+    availableStores: string[];
+  }>({
     name: '',
     category: 'Skincare',
     sku: '',
@@ -52,29 +115,126 @@ export default function ServicesAndProductsMasterPage() {
 
   // Product Modal State (Edit)
   const [showEditProductModal, setShowEditProductModal] = useState(false);
-  const [editingProduct, setEditingProduct] = useState<IProduct | null>(null);
+  const [editingProduct, setEditingProduct] = useState<ProductFormState | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const [sRes, pRes] = await Promise.all([
-        fetch(`/api/masters/services?storeCode=${selectedStore}`),
-        fetch(`/api/masters/products?storeCode=${selectedStore}`),
-      ]);
-      const sData = await sRes.json();
-      const pData = await pRes.json();
-      if (sData.success) setServices(sData.data);
-      if (pData.success) setProducts(pData.data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const invalidateMasterCache = useCallback(
+    (kind: 'services' | 'products') => {
+      const prefix = kind === 'services' ? '/api/masters/services' : '/api/masters/products';
+      mutate((key) => typeof key === 'string' && key.startsWith(prefix), undefined, { revalidate: true });
+    },
+    [mutate]
+  );
+
+  const loadServices = useCallback(
+    async (targetPage = 1, append = false, overrides?: { search?: string; category?: string }) => {
+      const reqId = ++latestServiceReqRef.current;
+      if (append) setLoadingMoreServices(true);
+      else setLoadingServices(true);
+
+      try {
+        const searchVal = overrides?.search ?? debouncedSearch;
+        const catVal = overrides?.category ?? categoryFilter;
+        const params = new URLSearchParams({
+          storeCode: selectedStore,
+          page: String(targetPage),
+          limit: String(PAGE_SIZE),
+        });
+        if (searchVal.trim()) params.set('search', searchVal.trim());
+        if (catVal && catVal !== 'All') params.set('category', catVal);
+
+        const res = await fetch(`/api/masters/services?${params.toString()}`);
+        const data = await res.json();
+        if (reqId !== latestServiceReqRef.current) return;
+
+        if (data.success) {
+          const incoming: IService[] = data.data || [];
+          setServices((prev) => {
+            if (!append) return incoming;
+            const seen = new Set(prev.map((s) => String(s._id)));
+            return [...prev, ...incoming.filter((s) => !seen.has(String(s._id)))];
+          });
+          setServicePage(targetPage);
+          setTotalServiceCount(data.pagination?.total ?? incoming.length);
+          setTotalServicesAll(data.totalAll ?? data.pagination?.total ?? incoming.length);
+          setHasMoreServices(Boolean(data.pagination?.hasMore));
+          if (Array.isArray(data.categories)) {
+            setRawServiceCategories(data.categories);
+          }
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (reqId === latestServiceReqRef.current) {
+          setLoadingServices(false);
+          setLoadingMoreServices(false);
+        }
+      }
+    },
+    [selectedStore, debouncedSearch, categoryFilter]
+  );
+
+  const loadProducts = useCallback(
+    async (targetPage = 1, append = false, overrides?: { search?: string; category?: string }) => {
+      const reqId = ++latestProductReqRef.current;
+      if (append) setLoadingMoreProducts(true);
+      else setLoadingProducts(true);
+
+      try {
+        const searchVal = overrides?.search ?? debouncedSearch;
+        const catVal = overrides?.category ?? categoryFilter;
+        const params = new URLSearchParams({
+          storeCode: selectedStore,
+          page: String(targetPage),
+          limit: String(PAGE_SIZE),
+        });
+        if (searchVal.trim()) params.set('search', searchVal.trim());
+        if (catVal && catVal !== 'All') params.set('category', catVal);
+
+        const res = await fetch(`/api/masters/products?${params.toString()}`);
+        const data = await res.json();
+        if (reqId !== latestProductReqRef.current) return;
+
+        if (data.success) {
+          const incoming: IProduct[] = data.data || [];
+          setProducts((prev) => {
+            if (!append) return incoming;
+            const seen = new Set(prev.map((p) => String(p._id)));
+            return [...prev, ...incoming.filter((p) => !seen.has(String(p._id)))];
+          });
+          setProductPage(targetPage);
+          setTotalProductCount(data.pagination?.total ?? incoming.length);
+          setTotalProductsAll(data.totalAll ?? data.pagination?.total ?? incoming.length);
+          setHasMoreProducts(Boolean(data.pagination?.hasMore));
+          if (Array.isArray(data.categories)) {
+            setRawProductCategories(data.categories);
+          }
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (reqId === latestProductReqRef.current) {
+          setLoadingProducts(false);
+          setLoadingMoreProducts(false);
+        }
+      }
+    },
+    [selectedStore, debouncedSearch, categoryFilter]
+  );
 
   useEffect(() => {
-    loadData();
-  }, [selectedStore]);
+    loadServices(1, false);
+    loadProducts(1, false);
+  }, [selectedStore, debouncedSearch, categoryFilter, loadServices, loadProducts]);
+
+  const loadMoreServices = () => {
+    if (loadingMoreServices || !hasMoreServices) return;
+    loadServices(servicePage + 1, true);
+  };
+
+  const loadMoreProducts = () => {
+    if (loadingMoreProducts || !hasMoreProducts) return;
+    loadProducts(productPage + 1, true);
+  };
 
   const compressImageToBlob = (file: File): Promise<Blob> => {
     return new Promise((resolve, reject) => {
@@ -198,12 +358,21 @@ export default function ServicesAndProductsMasterPage() {
 
   const handleCreateService = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newService.duration === '' || newService.price === '') {
+      alert('Please enter duration and price.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/masters/services', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newService),
+        body: JSON.stringify({
+          ...newService,
+          duration: Number(newService.duration),
+          price: Number(newService.price),
+          gstPercent: newService.gstPercent === '' ? 0 : Number(newService.gstPercent),
+        }),
       });
       const data = await res.json();
       if (data.success) {
@@ -219,7 +388,8 @@ export default function ServicesAndProductsMasterPage() {
           image: '',
           isFavorite: false,
         });
-        await loadData();
+        await loadServices(1, false);
+        invalidateMasterCache('services');
       } else {
         alert(data.message || 'Error adding treatment');
       }
@@ -233,18 +403,28 @@ export default function ServicesAndProductsMasterPage() {
   const handleUpdateService = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingService) return;
+    if (editingService.duration === '' || editingService.price === '') {
+      alert('Please enter duration and price.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/masters/services', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editingService),
+        body: JSON.stringify({
+          ...editingService,
+          duration: Number(editingService.duration),
+          price: Number(editingService.price),
+          gstPercent: editingService.gstPercent === '' ? 0 : Number(editingService.gstPercent),
+        }),
       });
       const data = await res.json();
       if (data.success) {
         setShowEditServiceModal(false);
         setEditingService(null);
-        await loadData();
+        await loadServices(1, false);
+        invalidateMasterCache('services');
       } else {
         alert(data.message || 'Error updating treatment');
       }
@@ -257,18 +437,27 @@ export default function ServicesAndProductsMasterPage() {
 
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newProduct.price === '') {
+      alert('Please enter product price.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/masters/products', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newProduct),
+        body: JSON.stringify({
+          ...newProduct,
+          price: Number(newProduct.price),
+          gstPercent: newProduct.gstPercent === '' ? 0 : Number(newProduct.gstPercent),
+        }),
       });
       const data = await res.json();
       if (data.success) {
         setShowProductModal(false);
         setNewProduct({ name: '', category: 'Skincare', sku: '', price: 650, gstPercent: 18, availableStores: ['ALL'] });
-        await loadData();
+        await loadProducts(1, false);
+        invalidateMasterCache('products');
       } else {
         alert(data.message || 'Error adding product');
       }
@@ -282,18 +471,30 @@ export default function ServicesAndProductsMasterPage() {
   const handleUpdateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct) return;
+    if (editingProduct.price === '') {
+      alert('Please enter selling price.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/masters/products', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editingProduct),
+        body: JSON.stringify({
+          ...editingProduct,
+          costPrice: editingProduct.costPrice === '' || editingProduct.costPrice === undefined ? 0 : Number(editingProduct.costPrice),
+          price: Number(editingProduct.price),
+          gstPercent: editingProduct.gstPercent === '' || editingProduct.gstPercent === undefined ? 0 : Number(editingProduct.gstPercent),
+          volume: editingProduct.volume === '' || editingProduct.volume === undefined ? 0 : Number(editingProduct.volume),
+          stockQuantity: editingProduct.stockQuantity === '' || editingProduct.stockQuantity === undefined ? 0 : Number(editingProduct.stockQuantity),
+        }),
       });
       const data = await res.json();
       if (data.success) {
         setShowEditProductModal(false);
         setEditingProduct(null);
-        await loadData();
+        await loadProducts(1, false);
+        invalidateMasterCache('products');
       } else {
         alert(data.message || 'Error updating product');
       }
@@ -314,7 +515,8 @@ export default function ServicesAndProductsMasterPage() {
       });
       const data = await res.json();
       if (data.success) {
-        await loadData();
+        await loadServices(1, false);
+        invalidateMasterCache('services');
       } else {
         alert(data.message || 'Failed to delete treatment');
       }
@@ -335,7 +537,8 @@ export default function ServicesAndProductsMasterPage() {
       });
       const data = await res.json();
       if (data.success) {
-        await loadData();
+        await loadProducts(1, false);
+        invalidateMasterCache('products');
       } else {
         alert(data.message || 'Failed to delete product');
       }
@@ -346,46 +549,8 @@ export default function ServicesAndProductsMasterPage() {
     }
   };
 
-  const serviceCategories = ['All', ...Array.from(new Set(services.map((s) => s.category).filter(Boolean)))];
-  const productCategories = ['All', ...Array.from(new Set(products.map((p) => p.category).filter(Boolean)))];
-
-  const filteredServices = services.filter((s) => {
-    const q = searchQuery.toLowerCase().trim();
-    const matchesSearch =
-      !q ||
-      s.name.toLowerCase().includes(q) ||
-      (s.description || '').toLowerCase().includes(q) ||
-      s.category.toLowerCase().includes(q);
-    const matchesCat = categoryFilter === 'All' || s.category.toLowerCase() === categoryFilter.toLowerCase();
-    return matchesSearch && matchesCat;
-  });
-
-  const filteredProducts = products.filter((p) => {
-    const q = searchQuery.toLowerCase().trim();
-    const matchesSearch =
-      !q ||
-      p.name.toLowerCase().includes(q) ||
-      (p.sku || '').toLowerCase().includes(q) ||
-      p.category.toLowerCase().includes(q);
-    const matchesCat = categoryFilter === 'All' || p.category.toLowerCase() === categoryFilter.toLowerCase();
-    return matchesSearch && matchesCat;
-  });
-
-  const {
-    visibleItems: visibleServices,
-    hasMore: hasMoreServices,
-    loadMore: loadMoreServices,
-    visibleCount: visibleServiceCount,
-    totalCount: totalServiceCount,
-  } = useInfiniteSlice(filteredServices, 10, `${selectedStore}|${activeTab}|${searchQuery}|${categoryFilter}`);
-
-  const {
-    visibleItems: visibleProducts,
-    hasMore: hasMoreProducts,
-    loadMore: loadMoreProducts,
-    visibleCount: visibleProductCount,
-    totalCount: totalProductCount,
-  } = useInfiniteSlice(filteredProducts, 10, `${selectedStore}|${activeTab}|${searchQuery}|${categoryFilter}`);
+  const serviceCategories = ['All', ...rawServiceCategories];
+  const productCategories = ['All', ...rawProductCategories];
 
   return (
     <div className="space-y-6">
@@ -432,7 +597,7 @@ export default function ServicesAndProductsMasterPage() {
           }`}
         >
           <Sparkles className="w-4 h-4" />
-          <span>Services & Treatments ({services.length})</span>
+          <span>Services & Treatments ({totalServicesAll})</span>
         </button>
 
         <button
@@ -447,7 +612,7 @@ export default function ServicesAndProductsMasterPage() {
           }`}
         >
           <Package className="w-4 h-4" />
-          <span>Retail Products ({products.length})</span>
+          <span>Retail Products ({totalProductsAll})</span>
         </button>
       </div>
 
@@ -479,8 +644,8 @@ export default function ServicesAndProductsMasterPage() {
           </div>
 
           <div className="text-xs font-semibold text-slate-500 self-end sm:self-auto">
-            Showing {activeTab === 'services' ? filteredServices.length : filteredProducts.length} of{' '}
-            {activeTab === 'services' ? services.length : products.length}{' '}
+            Showing {activeTab === 'services' ? services.length : products.length} of{' '}
+            {activeTab === 'services' ? totalServiceCount : totalProductCount}{' '}
             {activeTab === 'services' ? 'treatments' : 'products'}
           </div>
         </div>
@@ -513,7 +678,7 @@ export default function ServicesAndProductsMasterPage() {
       {activeTab === 'services' ? (
         <>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {visibleServices.map((svc) => (
+            {services.map((svc) => (
             <div
               key={svc._id}
               className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs flex flex-col justify-between hover:shadow-md transition-shadow relative group"
@@ -549,7 +714,12 @@ export default function ServicesAndProductsMasterPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setEditingService({ ...svc });
+                        setEditingService({
+                          ...svc,
+                          duration: toEditableNumber(svc.duration),
+                          price: toEditableNumber(svc.price),
+                          gstPercent: toEditableNumber(svc.gstPercent),
+                        });
                         setShowEditServiceModal(true);
                       }}
                       className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-bold text-xs rounded-lg transition-all border border-slate-200 hover:border-emerald-300 cursor-pointer"
@@ -588,24 +758,26 @@ export default function ServicesAndProductsMasterPage() {
             </div>
           ))}
 
-          {filteredServices.length === 0 && (
+          {!loadingServices && services.length === 0 && (
             <div className="col-span-full py-12 text-center text-slate-400 bg-white rounded-2xl border border-slate-200 text-sm">
-              No treatments found matching &quot;{searchQuery}&quot;
+              {searchQuery ? `No treatments found matching "${searchQuery}"` : 'No treatments found'}
             </div>
           )}
           </div>
           <InfiniteScrollSentinel
             hasMore={hasMoreServices}
             onLoadMore={loadMoreServices}
-            visibleCount={visibleServiceCount}
+            isLoading={loadingServices || loadingMoreServices}
+            visibleCount={services.length}
             totalCount={totalServiceCount}
             itemLabel="treatments"
+            pageSize={PAGE_SIZE}
           />
         </>
       ) : (
         <>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {visibleProducts.map((prod) => (
+            {products.map((prod) => (
             <div
               key={prod._id}
               className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs flex flex-col justify-between hover:shadow-md transition-shadow relative group"
@@ -627,7 +799,14 @@ export default function ServicesAndProductsMasterPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setEditingProduct({ ...prod });
+                        setEditingProduct({
+                          ...prod,
+                          costPrice: toEditableNumber(prod.costPrice),
+                          price: toEditableNumber(prod.price),
+                          gstPercent: toEditableNumber(prod.gstPercent),
+                          volume: toEditableNumber(prod.volume),
+                          stockQuantity: toEditableNumber(prod.stockQuantity),
+                        });
                         setShowEditProductModal(true);
                       }}
                       className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-sky-50 text-slate-700 hover:text-sky-700 font-bold text-xs rounded-lg transition-all border border-slate-200 hover:border-sky-300 cursor-pointer"
@@ -685,18 +864,20 @@ export default function ServicesAndProductsMasterPage() {
             </div>
           ))}
 
-          {filteredProducts.length === 0 && (
+          {!loadingProducts && products.length === 0 && (
             <div className="col-span-full py-12 text-center text-slate-400 bg-white rounded-2xl border border-slate-200 text-sm">
-              No products found matching &quot;{searchQuery}&quot;
+              {searchQuery ? `No products found matching "${searchQuery}"` : 'No products found'}
             </div>
           )}
           </div>
           <InfiniteScrollSentinel
             hasMore={hasMoreProducts}
             onLoadMore={loadMoreProducts}
-            visibleCount={visibleProductCount}
+            isLoading={loadingProducts || loadingMoreProducts}
+            visibleCount={products.length}
             totalCount={totalProductCount}
             itemLabel="products"
+            pageSize={PAGE_SIZE}
           />
         </>
       )}
@@ -758,8 +939,10 @@ export default function ServicesAndProductsMasterPage() {
                   <input
                     type="number"
                     required
+                    min={1}
+                    placeholder="30"
                     value={newService.duration}
-                    onChange={(e) => setNewService({ ...newService, duration: Number(e.target.value) })}
+                    onChange={(e) => setNewService({ ...newService, duration: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
@@ -768,8 +951,11 @@ export default function ServicesAndProductsMasterPage() {
                   <input
                     type="number"
                     required
+                    min={0}
+                    step="any"
+                    placeholder="Enter price"
                     value={newService.price}
-                    onChange={(e) => setNewService({ ...newService, price: Number(e.target.value) })}
+                    onChange={(e) => setNewService({ ...newService, price: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
@@ -777,8 +963,11 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">GST %</label>
                   <input
                     type="number"
+                    min={0}
+                    step="any"
+                    placeholder="18"
                     value={newService.gstPercent}
-                    onChange={(e) => setNewService({ ...newService, gstPercent: Number(e.target.value) })}
+                    onChange={(e) => setNewService({ ...newService, gstPercent: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
@@ -970,8 +1159,10 @@ export default function ServicesAndProductsMasterPage() {
                   <input
                     type="number"
                     required
+                    min={1}
+                    placeholder="30"
                     value={editingService.duration}
-                    onChange={(e) => setEditingService({ ...editingService, duration: Number(e.target.value) })}
+                    onChange={(e) => setEditingService({ ...editingService, duration: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
@@ -980,8 +1171,11 @@ export default function ServicesAndProductsMasterPage() {
                   <input
                     type="number"
                     required
+                    min={0}
+                    step="any"
+                    placeholder="Enter price"
                     value={editingService.price}
-                    onChange={(e) => setEditingService({ ...editingService, price: Number(e.target.value) })}
+                    onChange={(e) => setEditingService({ ...editingService, price: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
@@ -989,8 +1183,11 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">GST %</label>
                   <input
                     type="number"
-                    value={editingService.gstPercent ?? 18}
-                    onChange={(e) => setEditingService({ ...editingService, gstPercent: Number(e.target.value) })}
+                    min={0}
+                    step="any"
+                    placeholder="18"
+                    value={editingService.gstPercent}
+                    onChange={(e) => setEditingService({ ...editingService, gstPercent: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
@@ -1177,8 +1374,11 @@ export default function ServicesAndProductsMasterPage() {
                   <input
                     type="number"
                     required
+                    min={0}
+                    step="any"
+                    placeholder="Enter price"
                     value={newProduct.price}
-                    onChange={(e) => setNewProduct({ ...newProduct, price: Number(e.target.value) })}
+                    onChange={(e) => setNewProduct({ ...newProduct, price: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
@@ -1186,8 +1386,11 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">GST %</label>
                   <input
                     type="number"
+                    min={0}
+                    step="any"
+                    placeholder="18"
                     value={newProduct.gstPercent}
-                    onChange={(e) => setNewProduct({ ...newProduct, gstPercent: Number(e.target.value) })}
+                    onChange={(e) => setNewProduct({ ...newProduct, gstPercent: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
@@ -1275,9 +1478,11 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">Cost Price (₹)</label>
                   <input
                     type="number"
+                    min={0}
                     step="any"
-                    value={editingProduct.costPrice ?? 0}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, costPrice: Number(e.target.value) })}
+                    placeholder="Enter cost"
+                    value={editingProduct.costPrice ?? ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, costPrice: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
@@ -1285,10 +1490,12 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">Selling Price (₹) *</label>
                   <input
                     type="number"
+                    min={0}
                     step="any"
                     required
+                    placeholder="Enter price"
                     value={editingProduct.price}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, price: Number(e.target.value) })}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, price: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
@@ -1296,8 +1503,11 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">GST %</label>
                   <input
                     type="number"
-                    value={editingProduct.gstPercent ?? 0}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, gstPercent: Number(e.target.value) })}
+                    min={0}
+                    step="any"
+                    placeholder="Enter GST %"
+                    value={editingProduct.gstPercent ?? ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, gstPercent: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
@@ -1308,9 +1518,11 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">Volume</label>
                   <input
                     type="number"
+                    min={0}
                     step="any"
-                    value={editingProduct.volume ?? 0}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, volume: Number(e.target.value) })}
+                    placeholder="Enter volume"
+                    value={editingProduct.volume ?? ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, volume: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
@@ -1327,9 +1539,11 @@ export default function ServicesAndProductsMasterPage() {
                   <label className="block font-bold text-slate-700 mb-1">Stock on Hand</label>
                   <input
                     type="number"
+                    min={0}
                     step="any"
-                    value={editingProduct.stockQuantity ?? 0}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, stockQuantity: Number(e.target.value) })}
+                    placeholder="Enter stock"
+                    value={editingProduct.stockQuantity ?? ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, stockQuantity: parseNumericInput(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>

@@ -12,6 +12,7 @@ interface InfiniteScrollSentinelProps {
   totalCount?: number;
   rootRef?: React.RefObject<HTMLElement | null>;
   itemLabel?: string;
+  pageSize?: number;
 }
 
 export default function InfiniteScrollSentinel({
@@ -22,6 +23,7 @@ export default function InfiniteScrollSentinel({
   totalCount,
   rootRef,
   itemLabel = 'records',
+  pageSize = 10,
 }: InfiniteScrollSentinelProps) {
   const sentinelRef = useIntersectionLoadMore(onLoadMore, {
     enabled: hasMore && !isLoading,
@@ -51,7 +53,7 @@ export default function InfiniteScrollSentinel({
             onClick={onLoadMore}
             className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition cursor-pointer"
           >
-            Load next 10
+            Load next {pageSize}
           </button>
         </>
       ) : (

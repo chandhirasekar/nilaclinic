@@ -5,6 +5,35 @@ export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const storeCode = searchParams.get('storeCode') || undefined;
+    const hasPagination = searchParams.has('page') || searchParams.has('limit');
+
+    if (hasPagination) {
+      const page = Math.max(1, Number(searchParams.get('page')) || 1);
+      const limit = Math.min(Math.max(1, Number(searchParams.get('limit')) || 20), 100);
+      const search = searchParams.get('search') || undefined;
+      const category = searchParams.get('category') || undefined;
+      const result = await clinicService.getProductsPaginated({
+        storeCode,
+        search,
+        category,
+        page,
+        limit,
+      });
+      return NextResponse.json({
+        success: true,
+        data: result.items,
+        categories: result.categories,
+        totalAll: result.totalAll,
+        pagination: {
+          page,
+          limit,
+          count: result.items.length,
+          total: result.total,
+          hasMore: result.hasMore,
+        },
+      });
+    }
+
     const products = await clinicService.getProducts(storeCode);
     return NextResponse.json({ success: true, data: products });
   } catch (err: any) {

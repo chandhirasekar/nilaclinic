@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useSWRConfig } from 'swr';
 import {
   Package,
   Plus,
@@ -29,6 +30,10 @@ import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function PackagesPage() {
   const { user, selectedStore, stores } = useClinic();
+  const { mutate } = useSWRConfig();
+  const invalidatePackagesCache = () => {
+    mutate((key) => typeof key === 'string' && key.startsWith('/api/packages'), undefined, { revalidate: true });
+  };
   const [activeTab, setActiveTab] = useState<'catalog' | 'customer_packages'>('catalog');
 
   // Masters
@@ -42,9 +47,9 @@ export default function PackagesPage() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [packageName, setPackageName] = useState('');
   const [packageType, setPackageType] = useState<'Fixed' | 'On-demand'>('Fixed');
-  const [selectedServices, setSelectedServices] = useState<{ serviceId: string; serviceName: string; count: number; valuePerSitting: number }[]>([]);
-  const [packagePrice, setPackagePrice] = useState<number>(5000);
-  const [validityDays, setValidityDays] = useState<number>(180);
+  const [selectedServices, setSelectedServices] = useState<{ serviceId: string; serviceName: string; count: number | ''; valuePerSitting: number }[]>([]);
+  const [packagePrice, setPackagePrice] = useState<number | ''>(5000);
+  const [validityDays, setValidityDays] = useState<number | ''>(180);
   const [availableStores, setAvailableStores] = useState<string[]>(['ALL']);
   const [isCreatingPackage, setIsCreatingPackage] = useState(false);
   const [deletingPackageId, setDeletingPackageId] = useState<string | null>(null);
@@ -59,7 +64,7 @@ export default function PackagesPage() {
 
   // Admin Adjustment Modal (FR-39)
   const [selectedPackageForAdjust, setSelectedPackageForAdjust] = useState<ICustomerPackage | null>(null);
-  const [adjustSittingsDelta, setAdjustSittingsDelta] = useState<number>(0);
+  const [adjustSittingsDelta, setAdjustSittingsDelta] = useState<number | ''>('');
   const [adjustNewExpiry, setAdjustNewExpiry] = useState<string>('');
   const [adjustReason, setAdjustReason] = useState<string>('');
   const [isAdjusting, setIsAdjusting] = useState(false);
@@ -164,8 +169,12 @@ export default function PackagesPage() {
   const handleCreatePackage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isCreatingPackage) return;
-    if (!packageName.trim() || selectedServices.length === 0 || !packagePrice) {
+    if (!packageName.trim() || selectedServices.length === 0 || packagePrice === '' || Number(packagePrice) <= 0) {
       alert('Please provide package name, at least one service, and price.');
+      return;
+    }
+    if (selectedServices.some((s) => s.count === '' || Number(s.count) < 1)) {
+      alert('Please enter at least 1 sitting for each selected service.');
       return;
     }
 
@@ -181,9 +190,12 @@ export default function PackagesPage() {
         body: JSON.stringify({
           name: packageName.trim(),
           type: packageType,
-          services: selectedServices,
+          services: selectedServices.map((s) => ({
+            ...s,
+            count: Math.max(1, Number(s.count) || 1),
+          })),
           price: Number(packagePrice),
-          validityDays: Number(validityDays),
+          validityDays: validityDays === '' ? 180 : Number(validityDays),
           availableStores: targetStores,
         }),
       });
@@ -197,6 +209,7 @@ export default function PackagesPage() {
         setAvailableStores(['ALL']);
         setSelectedServices([]);
         await loadData();
+        invalidatePackagesCache();
       } else {
         alert(data.message || 'Failed to create package');
       }
@@ -219,6 +232,7 @@ export default function PackagesPage() {
       const data = await res.json();
       if (data.success) {
         await loadData();
+        invalidatePackagesCache();
       } else {
         alert(data.message || 'Failed to delete package');
       }
@@ -246,7 +260,7 @@ export default function PackagesPage() {
         body: JSON.stringify({
           action: 'adjust',
           customerPackageId: selectedPackageForAdjust._id,
-          deltaSittings: Number(adjustSittingsDelta),
+          deltaSittings: adjustSittingsDelta === '' ? 0 : Number(adjustSittingsDelta),
           newExpiryDate: adjustNewExpiry || undefined,
           reason: adjustReason.trim(),
           byUser: user?.name || 'Administrator',
@@ -257,7 +271,7 @@ export default function PackagesPage() {
         alert('Package successfully adjusted.');
         setSelectedPackageForAdjust(null);
         setAdjustReason('');
-        setAdjustSittingsDelta(0);
+        setAdjustSittingsDelta('');
         // Refresh customer packages
         if (searchedCustomer) {
           const pRes = await fetch(`/api/packages/customer?customerId=${searchedCustomer.customerId || searchedCustomer._id}`);
@@ -718,8 +732,10 @@ export default function PackagesPage() {
                   <label className="block font-semibold text-slate-700 mb-1">Validity (Days)</label>
                   <input
                     type="number"
+                    min={1}
+                    placeholder="180"
                     value={validityDays}
-                    onChange={(e) => setValidityDays(Number(e.target.value))}
+                    onChange={(e) => setValidityDays(e.target.value === '' ? '' : Number(e.target.value))}
                     className="w-full p-2.5 border border-slate-300 rounded-xl"
                   />
                 </div>
@@ -753,11 +769,12 @@ export default function PackagesPage() {
                       <input
                         type="number"
                         min="1"
+                        placeholder="1"
                         value={s.count}
                         onChange={(e) => {
-                          const val = Number(e.target.value);
+                          const raw = e.target.value;
                           const updated = [...selectedServices];
-                          updated[idx].count = val;
+                          updated[idx].count = raw === '' ? '' : Number(raw);
                           setSelectedServices(updated);
                         }}
                         className="w-14 p-1 border border-slate-300 rounded text-center"
@@ -781,15 +798,16 @@ export default function PackagesPage() {
                     type="number"
                     required
                     min="0"
+                    placeholder="Enter price"
                     value={packagePrice}
-                    onChange={(e) => setPackagePrice(Number(e.target.value))}
+                    onChange={(e) => setPackagePrice(e.target.value === '' ? '' : Number(e.target.value))}
                     className="w-full p-2.5 border border-slate-300 rounded-xl font-bold"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Total Sittings</label>
                   <div className="p-2.5 bg-slate-100 rounded-xl font-bold text-slate-700">
-                    {selectedServices.reduce((acc, s) => acc + (s.count || 0), 0)} Sittings
+                    {selectedServices.reduce((acc, s) => acc + (Number(s.count) || 0), 0)} Sittings
                   </div>
                 </div>
               </div>
@@ -877,7 +895,7 @@ export default function PackagesPage() {
                   <input
                     type="number"
                     value={adjustSittingsDelta}
-                    onChange={(e) => setAdjustSittingsDelta(Number(e.target.value))}
+                    onChange={(e) => setAdjustSittingsDelta(e.target.value === '' ? '' : Number(e.target.value))}
                     placeholder="+1 or -1"
                     className="w-full p-2.5 border border-slate-300 rounded-xl"
                   />

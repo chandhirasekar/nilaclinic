@@ -15,7 +15,14 @@ export default function InventoryPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
 
-  const [newItem, setNewItem] = useState({
+  const [newItem, setNewItem] = useState<{
+    name: string;
+    category: string;
+    stockQty: number | '';
+    minThreshold: number | '';
+    unitPrice: number | '';
+    supplier: string;
+  }>({
     name: '',
     category: 'Hair Care',
     stockQty: 10,
@@ -42,12 +49,21 @@ export default function InventoryPage() {
   const handleCreateItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
+    if (newItem.stockQty === '' || newItem.unitPrice === '') {
+      alert('Please enter stock quantity and unit price.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/inventory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newItem),
+        body: JSON.stringify({
+          ...newItem,
+          stockQty: Number(newItem.stockQty),
+          minThreshold: newItem.minThreshold === '' ? 0 : Number(newItem.minThreshold),
+          unitPrice: Number(newItem.unitPrice),
+        }),
       });
       const data = await res.json();
       if (data.success) {
@@ -254,8 +270,12 @@ export default function InventoryPage() {
                   <label className="block font-semibold text-slate-700 mb-1">In Stock Qty *</label>
                   <input
                     type="number"
+                    required
+                    min={0}
+                    step="any"
+                    placeholder="10"
                     value={newItem.stockQty}
-                    onChange={(e) => setNewItem({ ...newItem, stockQty: Number(e.target.value) })}
+                    onChange={(e) => setNewItem({ ...newItem, stockQty: e.target.value === '' ? '' : Number(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>
@@ -263,8 +283,12 @@ export default function InventoryPage() {
                   <label className="block font-semibold text-slate-700 mb-1">Unit Price (₹) *</label>
                   <input
                     type="number"
+                    required
+                    min={0}
+                    step="any"
+                    placeholder="Enter price"
                     value={newItem.unitPrice}
-                    onChange={(e) => setNewItem({ ...newItem, unitPrice: Number(e.target.value) })}
+                    onChange={(e) => setNewItem({ ...newItem, unitPrice: e.target.value === '' ? '' : Number(e.target.value) })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-sky-500 outline-none"
                   />
                 </div>

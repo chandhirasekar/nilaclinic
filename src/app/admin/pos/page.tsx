@@ -1563,8 +1563,15 @@ function QuickSalePOSContent() {
                           <input
                             type="number"
                             min="1"
-                            value={it.quantity}
-                            onChange={(e) => updateItemField(idx, 'quantity', Math.max(0, parseInt(e.target.value) || 0))}
+                            placeholder="1"
+                            value={it.quantity === 0 || it.quantity === undefined ? '' : it.quantity}
+                            onChange={(e) =>
+                              updateItemField(
+                                idx,
+                                'quantity',
+                                e.target.value === '' ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0)
+                              )
+                            }
                             className="w-14 text-center bg-slate-50 border border-slate-200 rounded-lg py-1 font-bold text-sm"
                           />
                         </td>

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useSWRConfig } from 'swr';
 import {
   Plus,
   Phone,
@@ -28,6 +29,10 @@ import { ButtonLoader } from '@/components/ui/ButtonLoader';
 
 export default function StaffMasterPage() {
   const { stores, selectedStore, user } = useClinic();
+  const { mutate } = useSWRConfig();
+  const invalidateStaffCache = () => {
+    mutate((key) => typeof key === 'string' && key.startsWith('/api/masters/staff'), undefined, { revalidate: true });
+  };
   const [staffList, setStaffList] = useState<IStaff[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -144,6 +149,7 @@ export default function StaffMasterPage() {
         if (data.success) {
           setShowModal(false);
           await loadStaff();
+          invalidateStaffCache();
         } else {
           alert(data.message || 'Failed to update staff record');
         }
@@ -157,6 +163,7 @@ export default function StaffMasterPage() {
         if (data.success) {
           setShowModal(false);
           await loadStaff();
+          invalidateStaffCache();
         } else {
           alert(data.message || 'Failed to create staff record');
         }
@@ -183,6 +190,7 @@ export default function StaffMasterPage() {
       const data = await res.json();
       if (data.success) {
         await loadStaff();
+        invalidateStaffCache();
       }
     } catch (e) {
       alert('Error updating status');
@@ -210,6 +218,7 @@ export default function StaffMasterPage() {
         setStaffList((prev) =>
           prev.map((item) => (String(item._id) === sid ? { ...item, isFavorite: nextFav } : item))
         );
+        invalidateStaffCache();
       } else {
         alert(data.message || 'Error updating favorite status');
       }
@@ -244,6 +253,7 @@ export default function StaffMasterPage() {
       const data = await res.json();
       if (data.success) {
         await loadStaff();
+        invalidateStaffCache();
       } else {
         alert(data.message || 'Failed to delete staff member');
       }

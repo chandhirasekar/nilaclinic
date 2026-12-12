@@ -5,6 +5,35 @@ export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const storeCode = searchParams.get('storeCode') || undefined;
+    const hasPagination = searchParams.has('page') || searchParams.has('limit');
+
+    if (hasPagination) {
+      const page = Math.max(1, Number(searchParams.get('page')) || 1);
+      const limit = Math.min(Math.max(1, Number(searchParams.get('limit')) || 20), 100);
+      const search = searchParams.get('search') || undefined;
+      const category = searchParams.get('category') || undefined;
+      const result = await clinicService.getServicesPaginated({
+        storeCode,
+        search,
+        category,
+        page,
+        limit,
+      });
+      return NextResponse.json({
+        success: true,
+        data: result.items,
+        categories: result.categories,
+        totalAll: result.totalAll,
+        pagination: {
+          page,
+          limit,
+          count: result.items.length,
+          total: result.total,
+          hasMore: result.hasMore,
+        },
+      });
+    }
+
     const services = await clinicService.getServices(storeCode);
     return NextResponse.json({ success: true, data: services });
   } catch (err: any) {
@@ -15,7 +44,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    if (!body.name || !body.price) {
+    if (!body.name || body.price === undefined || body.price === null || body.price === '') {
       return NextResponse.json({ success: false, message: 'Treatment name and price are required' }, { status: 400 });
     }
     const service = await clinicService.createService(body);
