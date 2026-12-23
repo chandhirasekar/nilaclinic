@@ -48,7 +48,7 @@ import { ButtonLoader } from '@/components/ui/ButtonLoader';
 import { PosGridSkeleton } from '@/components/ui/skeletons/PosGridSkeleton';
 import PackageSchedulerModal from '@/components/admin/PackageSchedulerModal';
 import ReceiptPrintView from '@/components/admin/ReceiptPrintView';
-import { calculateGstBreakdown, calculateLineItem, round2 } from '@/lib/billingCalculations';
+import { calculateGstBreakdown, calculateLineItem, getInvoiceBalance, round2 } from '@/lib/billingCalculations';
 
 function QuickSalePOSContent() {
   const { user, selectedStore, stores, currentStoreObj } = useClinic();
@@ -141,6 +141,7 @@ function QuickSalePOSContent() {
   // Bill List Drawer (FR-53)
   const [showBillList, setShowBillList] = useState(false);
   const [recentBillFilter, setRecentBillFilter] = useState<'ALL' | 'services' | 'products' | 'packages'>('ALL');
+  const [recentBillSearch, setRecentBillSearch] = useState('');
   const [schedulingPackage, setSchedulingPackage] = useState<ICustomerPackage | null>(null);
 
   // BUG-08: Recent Activity (Consultation Done Patients)
@@ -2589,6 +2590,28 @@ function QuickSalePOSContent() {
               </button>
             </div>
 
+            {/* Search Box for Recent POS Sales */}
+            <div className="relative mb-3">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search invoice, name, mobile, or item..."
+                value={recentBillSearch}
+                onChange={(e) => setRecentBillSearch(e.target.value)}
+                className="w-full pl-8 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:ring-2 focus:ring-emerald-500 outline-none"
+              />
+              {recentBillSearch && (
+                <button
+                  type="button"
+                  onClick={() => setRecentBillSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  title="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
             {/* Product / Service Filter Tabs (MioSalon POS Style) */}
             <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-xl mb-3 text-xs font-semibold">
               <button
@@ -2626,25 +2649,49 @@ function QuickSalePOSContent() {
             </div>
 
             <div className="space-y-3 overflow-y-auto flex-1 pr-1">
-              {recentBills
-                .filter((bill) => {
-                  if (recentBillFilter === 'ALL') return true;
-                  const hasServices = (bill.items || []).some(
-                    (i) => i.type === 'service' || i.type === 'package_use' || !i.type
+              {(() => {
+                const q = recentBillSearch.trim().toLowerCase();
+                const filteredBills = recentBills
+                  .filter((bill) => {
+                    if (recentBillFilter === 'ALL') return true;
+                    const hasServices = (bill.items || []).some(
+                      (i) => i.type === 'service' || i.type === 'package_use' || !i.type
+                    );
+                    const hasProducts = (bill.items || []).some((i) => i.type === 'product');
+                    const hasPackages = (bill.items || []).some((i) => i.type === 'package');
+                    if (recentBillFilter === 'services') return hasServices;
+                    if (recentBillFilter === 'products') return hasProducts;
+                    if (recentBillFilter === 'packages') return hasPackages;
+                    return true;
+                  })
+                  .filter((bill) => {
+                    if (!q) return true;
+                    const matchMeta =
+                      (bill.invoiceNo || '').toLowerCase().includes(q) ||
+                      (bill.customerName || '').toLowerCase().includes(q) ||
+                      (bill.customerMobile || bill.customerPhone || '').toLowerCase().includes(q) ||
+                      (bill.paymentMethod || '').toLowerCase().includes(q);
+                    if (matchMeta) return true;
+                    return (bill.items || []).some((it) => (it.name || '').toLowerCase().includes(q));
+                  });
+
+                if (filteredBills.length === 0) {
+                  return (
+                    <div className="p-8 text-center text-xs text-slate-400">
+                      {recentBills.length === 0
+                        ? 'No recent sales found for this store.'
+                        : 'No bills match your search.'}
+                    </div>
                   );
-                  const hasProducts = (bill.items || []).some((i) => i.type === 'product');
-                  const hasPackages = (bill.items || []).some((i) => i.type === 'package');
-                  if (recentBillFilter === 'services') return hasServices;
-                  if (recentBillFilter === 'products') return hasProducts;
-                  if (recentBillFilter === 'packages') return hasPackages;
-                  return true;
-                })
-                .map((bill) => {
+                }
+
+                return filteredBills.map((bill) => {
                   const serviceItems = (bill.items || []).filter(
                     (i) => i.type === 'service' || i.type === 'package_use' || !i.type
                   );
                   const productItems = (bill.items || []).filter((i) => i.type === 'product');
                   const packageItems = (bill.items || []).filter((i) => i.type === 'package');
+                  const billOutstanding = getInvoiceBalance(bill);
 
                   return (
                     <div key={bill._id || bill.invoiceNo} className="p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 text-xs space-y-2 transition-all">
@@ -2658,7 +2705,7 @@ function QuickSalePOSContent() {
                         <span className="text-[10px] text-slate-400 font-mono">{bill.date}</span>
                       </div>
 
-                      {/* Product vs Service Badges */}
+                      {/* Product vs Service Badges + Outstanding Badge when available */}
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         {serviceItems.length > 0 && (
                           <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100/70 text-emerald-800 border border-emerald-200">
@@ -2676,6 +2723,17 @@ function QuickSalePOSContent() {
                           <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100/70 text-purple-800 border border-purple-200">
                             <Package className="w-3 h-3 text-purple-600" />
                             <span>Package ({packageItems.length})</span>
+                          </span>
+                        )}
+                        {billOutstanding > 0 && (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                            <AlertCircle className="w-3 h-3 text-rose-600" />
+                            <span>
+                              Outstanding: ₹{billOutstanding.toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
                           </span>
                         )}
                       </div>
@@ -2704,7 +2762,14 @@ function QuickSalePOSContent() {
                       </div>
 
                       <div className="pt-1 flex items-center justify-between text-[11px] text-slate-500">
-                        <span>Paid via: <strong className="text-slate-700">{bill.paymentMethod || 'Split'}</strong></span>
+                        <span>
+                          Paid via: <strong className="text-slate-700">{bill.paymentMethod || 'Split'}</strong>
+                          {billOutstanding > 0 && bill.paidAmount !== undefined && (
+                            <span className="ml-1.5 text-slate-500">
+                              (Paid: ₹{Number(bill.paidAmount || 0).toLocaleString('en-IN')})
+                            </span>
+                          )}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
@@ -2719,11 +2784,8 @@ function QuickSalePOSContent() {
                       </div>
                     </div>
                   );
-                })}
-
-              {recentBills.length === 0 && (
-                <div className="p-8 text-center text-xs text-slate-400">No recent sales found for this store.</div>
-              )}
+                });
+              })()}
             </div>
           </div>
         </div>
