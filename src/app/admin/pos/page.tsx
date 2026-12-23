@@ -2709,6 +2709,7 @@ function QuickSalePOSContent() {
                           type="button"
                           onClick={() => {
                             setLastInvoice(bill);
+                            setShowBillList(false);
                             setShowReceiptModal(true);
                           }}
                           className="px-2.5 py-1 bg-white border border-slate-300 text-slate-800 hover:bg-slate-200 font-bold rounded-lg text-[10px] transition"
@@ -2963,6 +2964,7 @@ function QuickSalePOSContent() {
                           type="button"
                           onClick={() => {
                             setLastInvoice(selectedActivityBill);
+                            setShowBillActivityModal(false);
                             setShowReceiptModal(true);
                           }}
                           className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs shadow-2xs cursor-pointer"
